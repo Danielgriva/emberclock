@@ -1,6 +1,11 @@
 export { UIManager, type ActiveOverlay, type UICallbacks } from './UIManager';
 export { TitleScreen, type TitleScreenCallbacks } from './TitleScreen';
 export {
+  TouchControls,
+  type TouchActionId,
+  type TouchControlsCallbacks,
+} from './TouchControls';
+export {
   HUD,
   type AbilityCooldownSnapshot,
   type BossHudState,

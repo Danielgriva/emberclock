@@ -1,0 +1,26 @@
+{
+  "name": "EMBERCLOCK: Chronicles of the Sundering",
+  "short_name": "EMBERCLOCK",
+  "description": "60fps 2D Chrono-Action RPG. Master time-echoes, stasis blades, and clockwork relics across five fractured chapters.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#14110F",
+  "theme_color": "#14110F",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "/assets/crest_emblem.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/crest_emblem.webp",
+      "sizes": "256x256",
+      "type": "image/webp",
+      "purpose": "any"
+    }
+  ]
+}

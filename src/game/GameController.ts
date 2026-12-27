@@ -84,6 +84,7 @@ import type {
   RunSummary,
   SaveSlotData,
   StasisField,
+  TouchControlsMode,
   Vec2,
 } from '../types';
 import {
@@ -145,6 +146,10 @@ const MAX_EQUIPPED_RELICS = 4;
 const BOSS_DEATH_DRAMATIC_DELAY_SEC = 1.65;
 const BOSS_RUSH_TRANSITION_DELAY_SEC = 1.45;
 const MAX_CLAMPED_DT_SEC = 0.05;
+const MOBILE_AUTO_AIM_RANGE = 390;
+const MOBILE_STASIS_ENEMY_RANGE = 340;
+const MOBILE_STASIS_GEAR_RANGE = 280;
+const MOBILE_STASIS_FALLBACK_DIST = 160;
 
 interface PendingWaveSpawn {
   delaySec: number;
@@ -161,6 +166,8 @@ export interface EmberclockDebugSnapshot {
   chapterId: ChapterId;
   chapterTitle: string;
   fps: number;
+  cameraZoom: number;
+  touchControlsVisible: boolean;
   bossRushActive: boolean;
   bossRushIndex: number;
   player: {
@@ -371,6 +378,12 @@ export class GameController {
         onRequestForgeState: () => this.buildForgeSnapshot(),
         onRequestCodexState: () => this.buildCodexSnapshot(),
         onOverlayClosed: () => this.handleOverlayClosed(),
+        onTouchMove: (x, y) => this.input.setTouchMoveVector(x, y),
+        onTouchAction: (action, pressed) => {
+          void this.audio.unlock();
+          this.input.triggerTouchAction(action, pressed);
+        },
+        onTouchReleaseAll: () => this.input.clearTouchInputs(),
       },
       options.mountTarget,
     );
@@ -454,7 +467,41 @@ export class GameController {
     }
 
     this.vfx.camera.setViewport(this.viewportWidth, this.viewportHeight);
+    this.vfx.camera.setBaseZoom(
+      this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
+    );
     this.resizeMinimapCanvas();
+  }
+
+  private computeResponsiveBaseZoom(width: number, height: number): number {
+    if (width < 560) {
+      return 0.74;
+    }
+    if (height < 480) {
+      return 0.8;
+    }
+    if (width < 780) {
+      return 0.86;
+    }
+    return 1.0;
+  }
+
+  private clearAllActiveInputs(): void {
+    this.input.clearAllInputs();
+    this.input.clearTouchInputs();
+    this.ui.releaseTouchInputs();
+  }
+
+  private triggerHaptic(pattern: number | number[]): void {
+    if (this.settings.hapticsEnabled === false) return;
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
+      return;
+    }
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignore blocked vibration requests gracefully
+    }
   }
 
   private setupMinimapCanvas(): void {
@@ -508,6 +555,9 @@ export class GameController {
     this.chronoSystem.reset();
     this.puzzleSystem.loadChapterProps(ch1.props);
     this.vfx.clear();
+    this.vfx.camera.setBaseZoom(
+      this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
+    );
     this.applyChapterStaticLights(ch1);
     this.vfx.camera.setBounds({
       x: 0,
@@ -629,6 +679,7 @@ export class GameController {
   }
 
   private loadBossRushStage(bossId: BossId, isFirstStage: boolean): void {
+    this.clearAllActiveInputs();
     const chapterId = BOSS_TO_CHAPTER[bossId];
     const chapter = CHAPTER_BY_ID[chapterId];
     this.currentChapter = chapter;
@@ -639,6 +690,9 @@ export class GameController {
     this.playerCombat.reset();
     resetRelicRuntimeState(this.relicRuntime);
     this.vfx.clear();
+    this.vfx.camera.setBaseZoom(
+      this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
+    );
 
     const arena = chapter.bossArena;
     const playerSpawn: Vec2 = {
@@ -746,6 +800,7 @@ export class GameController {
     chapterId: ChapterId,
     opts: { preserveScore: boolean; showBanner: boolean },
   ): void {
+    this.clearAllActiveInputs();
     const chapter = CHAPTER_BY_ID[chapterId];
     this.currentChapter = chapter;
     this.saveData.currentChapter = chapterId;
@@ -762,6 +817,9 @@ export class GameController {
     this.playerCombat.reset();
     resetRelicRuntimeState(this.relicRuntime);
     this.vfx.clear();
+    this.vfx.camera.setBaseZoom(
+      this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
+    );
 
     const prevScore = opts.preserveScore ? this.player.score : 0;
     const prevMaxCombo = opts.preserveScore ? this.player.maxCombo : 0;
@@ -829,7 +887,7 @@ export class GameController {
   }
 
   private retryCurrentEncounter(): void {
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     if (this.bossRushActive) {
       if (this.bossRushIsFullGauntlet) {
         this.startBossRushGauntlet();
@@ -851,7 +909,7 @@ export class GameController {
   }
 
   private returnToTitle(): void {
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     this.syncSaveDataFromLiveState();
     this.persistAutosave();
     this.mode = 'title';
@@ -863,14 +921,14 @@ export class GameController {
   }
 
   private resumeGameplay(): void {
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     if (this.mode === 'paused') {
       this.mode = this.bossRushActive ? 'boss_rush' : 'playing';
     }
   }
 
   private handleOverlayClosed(): void {
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     if (this.mode === 'paused') {
       this.mode = this.bossRushActive ? 'boss_rush' : 'playing';
     }
@@ -1008,8 +1066,13 @@ export class GameController {
       originCentered: true,
     };
 
+    const isMobileAim =
+      this.input.isTouchActive() || this.ui.isTouchControlsVisible();
     const moveDir = this.input.getMoveVector();
-    const aimDir = this.input.getAimDirection(this.player.pos, inputCam);
+    const aimAngle = isMobileAim
+      ? this.resolveMobileAimAngle(moveDir, inputCam)
+      : this.input.getAimAngle(this.player.pos, inputCam);
+    const aimDir: Vec2 = { x: Math.cos(aimAngle), y: Math.sin(aimAngle) };
     const attackPressed = this.input.consumeBuffered('attack');
     const dashPressed = this.input.consumeBuffered('dash');
     const parryPressed = this.input.consumeBuffered('parry');
@@ -1017,6 +1080,9 @@ export class GameController {
     const rewindPressed = this.input.consumeBuffered('rewind');
     const interactPressed = this.input.consumeBuffered('interact');
     const overdrivePressed = this.input.wasJustPressed('overdrive');
+
+    const prevPerfectParries = this.player.perfectParries;
+    const prevDamageTaken = this.player.damageTaken;
 
     // 2. Interactive Prompt [F] (Shrine / Forge Anvil)
     if (interactPressed) {
@@ -1031,7 +1097,7 @@ export class GameController {
 
     // 3. Chrono Stasis (Q) via ChronoSystem (freezes enemies, projectiles, chrono-gears, pendulums)
     if (stasisPressed && this.player.alive) {
-      this.tryCastChronoStasis(aimDir, worldBounds);
+      this.tryCastChronoStasis(aimDir, worldBounds, isMobileAim);
     }
 
     // 4. Echo Rewind (E) via ChronoSystem (3.0s ring buffer rewind + HP heal + Echo Clone replay)
@@ -1081,6 +1147,15 @@ export class GameController {
         audio: this.audio,
       },
     );
+
+    if (combatResult.stasisShatters > 0) {
+      this.triggerHaptic([22, 18, 28]);
+    } else if (
+      (combatResult.enemiesHit > 0 || combatResult.bossHit) &&
+      this.vfx.camera.getState().hitstopRemaining >= 0.06
+    ) {
+      this.triggerHaptic(14);
+    }
 
     this.processKilledEnemies(combatResult.enemiesKilled);
     if (combatResult.bossDefeated && this.boss) {
@@ -1167,6 +1242,7 @@ export class GameController {
 
       if (bossRes.phaseChanged) {
         this.audio.duckMusic(0.5, 0.55);
+        this.triggerHaptic([30, 30, 42]);
       }
 
       if (bossRes.calloutLine) {
@@ -1210,6 +1286,13 @@ export class GameController {
       this.onBossDefeatedDetected();
     }
 
+    // Tactile combat haptics for Perfect Parry & Player Hurt
+    if (this.player.perfectParries > prevPerfectParries) {
+      this.triggerHaptic([14, 24, 18]);
+    } else if (this.player.damageTaken > prevDamageTaken) {
+      this.triggerHaptic(26);
+    }
+
     // Prune dead enemies once their death explosion has spawned
     if (this.enemies.length > 0) {
       this.enemies = this.enemies.filter((e) => e.state !== 'dead' && e.hp > 0);
@@ -1225,27 +1308,133 @@ export class GameController {
       return;
     }
 
-    // 13. Camera follow, mouse look-ahead, Stasis audio/visual time-warp, dynamic lights & music mood
-    this.updateCameraAndAtmosphere(rawDt, inputCam, globalEnemyTimeScale);
+    // 13. Camera follow, mouse/touch look-ahead, Stasis audio/visual time-warp, dynamic lights & music mood
+    this.updateCameraAndAtmosphere(
+      rawDt,
+      inputCam,
+      globalEnemyTimeScale,
+      moveDir,
+      isMobileAim,
+    );
   }
 
   // =========================================================================
-  // CHRONO POWERS (STASIS & ECHO REWIND)
+  // SMART MOBILE AUTO-AIM & CHRONO POWERS (STASIS & ECHO REWIND)
   // =========================================================================
 
-  private tryCastChronoStasis(aimDir: Vec2, worldBounds: Rect): void {
-    const targetPos: Vec2 = {
-      x: clamp(
-        this.player.pos.x + aimDir.x * 120,
-        worldBounds.x + 24,
-        worldBounds.x + worldBounds.w - 24,
-      ),
-      y: clamp(
-        this.player.pos.y + aimDir.y * 120,
-        worldBounds.y + 24,
-        worldBounds.y + worldBounds.h - 24,
-      ),
+  private resolveMobileAimAngle(moveDir: Vec2, inputCam: CameraTransform): number {
+    const px = this.player.pos.x;
+    const py = this.player.pos.y;
+    const moveMag = Math.hypot(moveDir.x, moveDir.y);
+    const hasMove = moveMag > 0.15;
+    const mx = hasMove ? moveDir.x / moveMag : 0;
+    const my = hasMove ? moveDir.y / moveMag : 0;
+
+    let bestScore = Infinity;
+    let bestAngle: number | null = null;
+
+    const considerTarget = (tx: number, ty: number): void => {
+      const dx = tx - px;
+      const dy = ty - py;
+      const dist = Math.hypot(dx, dy);
+      if (dist > MOBILE_AUTO_AIM_RANGE || dist < 1) return;
+
+      let score = dist;
+      if (hasMove) {
+        const dot = (dx / dist) * mx + (dy / dist) * my;
+        // Prefer targets ahead of the player's joystick direction while still favoring nearby threats
+        score = dist * (1 - dot * 0.35);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestAngle = Math.atan2(dy, dx);
+      }
     };
+
+    for (let i = 0; i < this.enemies.length; i += 1) {
+      const enemy = this.enemies[i];
+      if (enemy.state === 'dead' || enemy.hp <= 0) continue;
+      considerTarget(enemy.pos.x, enemy.pos.y);
+    }
+
+    if (this.boss && this.boss.state !== 'defeated' && this.boss.hp > 0) {
+      considerTarget(this.boss.pos.x, this.boss.pos.y);
+    }
+
+    if (bestAngle !== null) {
+      return bestAngle;
+    }
+
+    return this.input.getAimAngle(this.player.pos, inputCam);
+  }
+
+  private resolveMobileStasisTarget(aimDir: Vec2, worldBounds: Rect): Vec2 {
+    const px = this.player.pos.x;
+    const py = this.player.pos.y;
+
+    let bestEnemyDist = MOBILE_STASIS_ENEMY_RANGE;
+    let bestTarget: Vec2 | null = null;
+
+    for (let i = 0; i < this.enemies.length; i += 1) {
+      const enemy = this.enemies[i];
+      if (enemy.state === 'dead' || enemy.hp <= 0) continue;
+      const dist = Math.hypot(enemy.pos.x - px, enemy.pos.y - py);
+      if (dist <= bestEnemyDist) {
+        bestEnemyDist = dist;
+        bestTarget = { x: enemy.pos.x, y: enemy.pos.y };
+      }
+    }
+
+    if (this.boss && this.boss.state !== 'defeated' && this.boss.hp > 0) {
+      const dist = Math.hypot(this.boss.pos.x - px, this.boss.pos.y - py);
+      if (dist <= bestEnemyDist) {
+        bestEnemyDist = dist;
+        bestTarget = { x: this.boss.pos.x, y: this.boss.pos.y };
+      }
+    }
+
+    // If no enemy/boss is within 340px, assist Stasis puzzles by targeting a nearby spinning chrono_gear
+    if (!bestTarget) {
+      const props = this.puzzleSystem.getProps();
+      let bestGearDist = MOBILE_STASIS_GEAR_RANGE;
+      for (let i = 0; i < props.length; i += 1) {
+        const prop = props[i];
+        if (prop.kind !== 'chrono_gear' || prop.locked) continue;
+        const dist = Math.hypot(prop.pos.x - px, prop.pos.y - py);
+        if (dist <= bestGearDist) {
+          bestGearDist = dist;
+          bestTarget = { x: prop.pos.x, y: prop.pos.y };
+        }
+      }
+    }
+
+    const rawX = bestTarget ? bestTarget.x : px + aimDir.x * MOBILE_STASIS_FALLBACK_DIST;
+    const rawY = bestTarget ? bestTarget.y : py + aimDir.y * MOBILE_STASIS_FALLBACK_DIST;
+    return {
+      x: clamp(rawX, worldBounds.x + 24, worldBounds.x + worldBounds.w - 24),
+      y: clamp(rawY, worldBounds.y + 24, worldBounds.y + worldBounds.h - 24),
+    };
+  }
+
+  private tryCastChronoStasis(
+    aimDir: Vec2,
+    worldBounds: Rect,
+    isMobileAim: boolean,
+  ): void {
+    const targetPos: Vec2 = isMobileAim
+      ? this.resolveMobileStasisTarget(aimDir, worldBounds)
+      : {
+          x: clamp(
+            this.player.pos.x + aimDir.x * 120,
+            worldBounds.x + 24,
+            worldBounds.x + worldBounds.w - 24,
+          ),
+          y: clamp(
+            this.player.pos.y + aimDir.y * 120,
+            worldBounds.y + 24,
+            worldBounds.y + worldBounds.h - 24,
+          ),
+        };
 
     const field = this.chronoSystem.castStasisField(this.player, targetPos, {
       equippedRelics: this.player.equippedRelics,
@@ -1295,6 +1484,7 @@ export class GameController {
       this.player.pos.x,
       this.player.pos.y,
     );
+    this.triggerHaptic([12, 20, 12]);
     if (rewindRes.healedHp > 0) {
       this.vfx.onHeal(this.player.pos.x, this.player.pos.y, rewindRes.healedHp);
       this.audio.playSfx('heal_chime', 0.65, 0.06);
@@ -1384,6 +1574,7 @@ export class GameController {
           break;
 
         case 'stasis_shatter': {
+          let shattered = false;
           // Also detonate any PlayerCombat-tracked kinetic damage in relicRuntime on this exact frame
           for (const enemy of this.enemies) {
             if (this.relicRuntime.stasisStoredDamage.has(enemy.id)) {
@@ -1397,6 +1588,7 @@ export class GameController {
                 this.vfx,
                 this.audio,
               );
+              if (det.detonatedDamage > 0) shattered = true;
               this.processKilledEnemies(det.killedEnemies);
               if (det.bossDefeated && this.boss) {
                 this.onBossDefeatedDetected();
@@ -1414,6 +1606,7 @@ export class GameController {
               this.vfx,
               this.audio,
             );
+            if (det.detonatedDamage > 0) shattered = true;
             this.processKilledEnemies(det.killedEnemies);
             if (det.bossDefeated) {
               this.onBossDefeatedDetected();
@@ -1421,6 +1614,7 @@ export class GameController {
           }
 
           if (ev.totalDetonatedDamage > 0) {
+            shattered = true;
             this.vfx.onStasisShatter(ev.pos.x, ev.pos.y, ev.radius, ev.totalDetonatedDamage);
             this.audio.playSfx('stasis_shatter', 0.9, 0.05);
             for (const target of ev.hitTargets) {
@@ -1439,6 +1633,9 @@ export class GameController {
                 }
               }
             }
+          }
+          if (shattered) {
+            this.triggerHaptic([22, 18, 28]);
           }
           break;
         }
@@ -1541,7 +1738,7 @@ export class GameController {
 
       case 'anvil_opened':
         this.audio.playSfx('anvil_forge', 0.8, 0.04);
-        this.input.clearAllInputs();
+        this.clearAllActiveInputs();
         this.ui.openForge(this.buildForgeSnapshot(), 'upgrades');
         break;
 
@@ -1623,7 +1820,7 @@ export class GameController {
     if (!rectContainsPoint(ch.bossTriggerZone, this.player.pos)) return;
 
     this.bossTriggered = true;
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
 
     const bossId = ch.bossId;
     if (!bossId) return;
@@ -1770,6 +1967,7 @@ export class GameController {
         completedAt: new Date().toISOString(),
       };
 
+      this.clearAllActiveInputs();
       this.setMusicMoodSafe('victory');
       this.mode = 'victory';
       this.ui.showVictory(summary);
@@ -1910,6 +2108,7 @@ export class GameController {
       completedAt: new Date().toISOString(),
     };
 
+    this.clearAllActiveInputs();
     this.setMusicMoodSafe('victory');
     this.mode = 'victory';
     this.ui.showVictory(summary);
@@ -1917,7 +2116,7 @@ export class GameController {
 
   private handlePlayerDeath(): void {
     this.playerDeathHandled = true;
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     this.audio.setTimeWarp(0);
     this.audio.playSfx('game_over', 0.95, 0.02);
     this.audio.duckMusic(1.5, 0.35);
@@ -1939,7 +2138,7 @@ export class GameController {
     scene: DialogueSceneData,
     onDone: (lastChoice?: DialogueChoiceData) => void,
   ): void {
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     this.audio.duckMusic(0.4, 0.65);
 
     this.ui.openDialogue(
@@ -2223,6 +2422,8 @@ export class GameController {
     rawDt: number,
     inputCam: CameraTransform,
     globalEnemyTimeScale: number,
+    moveDir: Vec2,
+    isMobileAim: boolean,
   ): void {
     // Camera target follows Kaelen, subtly framed toward active Boss when engaged
     let targetX = this.player.pos.x;
@@ -2233,8 +2434,12 @@ export class GameController {
     }
     this.vfx.camera.setTarget(targetX, targetY);
 
-    const worldMouse = this.input.getMouseWorldPos(inputCam);
-    this.vfx.camera.setMouseWorld(worldMouse.x, worldMouse.y);
+    if (isMobileAim) {
+      this.vfx.camera.setLookAhead(moveDir.x * 150, moveDir.y * 150);
+    } else {
+      const worldMouse = this.input.getMouseWorldPos(inputCam);
+      this.vfx.camera.setMouseWorld(worldMouse.x, worldMouse.y);
+    }
 
     // Ambient biome particles
     this.vfx.particles.emitAmbientBiome(
@@ -2645,6 +2850,9 @@ export class GameController {
         : 1.0;
     this.vfx.camera.setShakeIntensityScale(shakeScale);
 
+    this.ui.setTouchControlsMode(this.settings.touchControlsMode ?? 'auto');
+    this.ui.setHapticsEnabled(this.settings.hapticsEnabled ?? true);
+
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute(
         'data-reduced-motion',
@@ -2653,6 +2861,10 @@ export class GameController {
     }
 
     this.saveData.settings = { ...this.settings };
+  }
+
+  public setTouchControlsMode(mode: TouchControlsMode): void {
+    this.applySettings({ ...this.settings, touchControlsMode: mode }, true);
   }
 
   private toggleAudioMute(): void {
@@ -2707,7 +2919,7 @@ export class GameController {
     // (UIManager already handles Escape to dismiss open modals / unpause)
     if (e.code === 'Escape' && inRun && overlay === 'none') {
       e.preventDefault();
-      this.input.clearAllInputs();
+      this.clearAllActiveInputs();
       this.mode = 'paused';
       this.ui.openPause();
       return;
@@ -2721,7 +2933,7 @@ export class GameController {
         this.audio.playSfx('ui_close', 0.55);
         this.resumeGameplay();
       } else if (overlay === 'none' || overlay === 'pause') {
-        this.input.clearAllInputs();
+        this.clearAllActiveInputs();
         this.ui.openTimeline(this.buildTimelineSnapshot());
       }
       return;
@@ -2735,7 +2947,7 @@ export class GameController {
         this.audio.playSfx('ui_close', 0.55);
         this.resumeGameplay();
       } else if (overlay === 'none' || overlay === 'pause' || overlay === 'codex') {
-        this.input.clearAllInputs();
+        this.clearAllActiveInputs();
         this.ui.openForge(this.buildForgeSnapshot(), 'upgrades');
       }
       return;
@@ -2749,7 +2961,7 @@ export class GameController {
         this.audio.playSfx('ui_close', 0.55);
         this.resumeGameplay();
       } else if (overlay === 'none' || overlay === 'pause' || overlay === 'forge') {
-        this.input.clearAllInputs();
+        this.clearAllActiveInputs();
         this.ui.openCodex(this.buildCodexSnapshot(), 'bestiary');
       }
     }
@@ -2766,6 +2978,8 @@ export class GameController {
       chapterId: this.currentChapter.id,
       chapterTitle: this.currentChapter.title,
       fps: Math.round(this.fpsSmooth),
+      cameraZoom: Number(this.vfx.camera.getState().zoom.toFixed(2)),
+      touchControlsVisible: this.ui.isTouchControlsVisible(),
       bossRushActive: this.bossRushActive,
       bossRushIndex: this.bossRushIndex,
       player: {
@@ -2833,7 +3047,7 @@ export class GameController {
   public debugOpenModal(
     modal: 'timeline' | 'forge' | 'codex' | 'leaderboard' | 'boss_rush' | 'settings',
   ): void {
-    this.input.clearAllInputs();
+    this.clearAllActiveInputs();
     if (modal === 'timeline') this.ui.openTimeline(this.buildTimelineSnapshot());
     else if (modal === 'forge') this.ui.openForge(this.buildForgeSnapshot());
     else if (modal === 'codex') this.ui.openCodex(this.buildCodexSnapshot());

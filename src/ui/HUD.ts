@@ -69,6 +69,7 @@ export interface HudCallbacks {
   onOpenCodex: () => void;
   onOpenPause: () => void;
   onToggleMute: () => void;
+  onToggleFullscreen?: () => void;
 }
 
 const RING_RADIUS = 23;
@@ -141,6 +142,8 @@ export class HUD {
 
   // Right elements
   private muteBtnEl!: HTMLButtonElement;
+  private muteIconEl!: HTMLElement;
+  private muteLabelEl!: HTMLElement;
   private fpsEl!: HTMLElement;
 
   // Bottom elements
@@ -396,16 +399,16 @@ export class HUD {
     const actions = document.createElement('div');
     actions.className = 'hud-actions';
 
-    const timelineBtn = this.makeQuickBtn('btn-hud-timeline', 'T', 'Timeline', () =>
+    const timelineBtn = this.makeQuickBtn('btn-hud-timeline', 'T', 'Timeline', '⧖', () =>
       this.callbacks.onOpenTimeline(),
     );
-    const forgeBtn = this.makeQuickBtn('btn-hud-forge', 'Tab', 'Forge', () =>
+    const forgeBtn = this.makeQuickBtn('btn-hud-forge', 'Tab', 'Forge', '⚒', () =>
       this.callbacks.onOpenForge(),
     );
-    const codexBtn = this.makeQuickBtn('btn-hud-codex', 'C', 'Codex', () =>
+    const codexBtn = this.makeQuickBtn('btn-hud-codex', 'C', 'Codex', '◈', () =>
       this.callbacks.onOpenCodex(),
     );
-    const pauseBtn = this.makeQuickBtn('btn-hud-pause', 'Esc', 'Pause', () =>
+    const pauseBtn = this.makeQuickBtn('btn-hud-pause', 'Esc', 'Pause', '❚❚', () =>
       this.callbacks.onOpenPause(),
     );
 
@@ -414,12 +417,44 @@ export class HUD {
     this.muteBtnEl.id = 'btn-hud-mute';
     this.muteBtnEl.className = 'hud-action-btn';
     this.muteBtnEl.title = 'Toggle Audio Mute';
-    this.muteBtnEl.textContent = 'SFX ON';
+    this.muteBtnEl.setAttribute('aria-label', 'Toggle Audio Mute');
+
+    this.muteIconEl = document.createElement('span');
+    this.muteIconEl.className = 'hud-action-btn__icon';
+    this.muteIconEl.setAttribute('aria-hidden', 'true');
+    this.muteIconEl.textContent = '🔊';
+
+    this.muteLabelEl = document.createElement('span');
+    this.muteLabelEl.className = 'hud-action-btn__label';
+    this.muteLabelEl.textContent = 'SFX ON';
+
+    appendNodes(this.muteBtnEl, this.muteIconEl, this.muteLabelEl);
     this.muteBtnEl.addEventListener('click', () => {
       this.callbacks.onToggleMute();
     });
 
     appendNodes(actions, timelineBtn, forgeBtn, codexBtn, pauseBtn, this.muteBtnEl);
+
+    const canFullscreen =
+      typeof document !== 'undefined' &&
+      Boolean(
+        document.fullscreenEnabled ||
+          (document as unknown as { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled,
+      );
+    if (canFullscreen && this.callbacks.onToggleFullscreen) {
+      const fsBtn = document.createElement('button');
+      fsBtn.type = 'button';
+      fsBtn.id = 'btn-hud-fullscreen';
+      fsBtn.className = 'hud-action-btn hud-action-btn--icon-only';
+      fsBtn.title = 'Toggle Fullscreen';
+      fsBtn.setAttribute('aria-label', 'Toggle Fullscreen');
+      fsBtn.textContent = '⛶';
+      fsBtn.addEventListener('click', () => {
+        audioEngine.playSfx('ui_click', 0.55);
+        this.callbacks.onToggleFullscreen?.();
+      });
+      appendNodes(actions, fsBtn);
+    }
 
     this.fpsEl = document.createElement('div');
     this.fpsEl.id = 'hud-fps-counter';
@@ -504,21 +539,29 @@ export class HUD {
     id: string,
     keyLabel: string,
     label: string,
+    mobileIcon: string,
     onClick: () => void,
   ): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.id = id;
     btn.className = 'hud-action-btn';
+    btn.setAttribute('aria-label', label);
 
     const kbd = document.createElement('span');
-    kbd.className = 'ec-keycap';
+    kbd.className = 'ec-keycap hud-action-btn__key';
     kbd.textContent = keyLabel;
 
+    const icon = document.createElement('span');
+    icon.className = 'hud-action-btn__icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = mobileIcon;
+
     const text = document.createElement('span');
+    text.className = 'hud-action-btn__label';
     text.textContent = label;
 
-    appendNodes(btn, kbd, text);
+    appendNodes(btn, kbd, icon, text);
     btn.addEventListener('click', () => {
       audioEngine.playSfx('ui_click', 0.65);
       onClick();
@@ -740,7 +783,8 @@ export class HUD {
     const muted = Boolean(state.muted);
     if (muted !== this.lastMuted) {
       this.lastMuted = muted;
-      this.muteBtnEl.textContent = muted ? 'MUTED' : 'SFX ON';
+      this.muteIconEl.textContent = muted ? '🔇' : '🔊';
+      this.muteLabelEl.textContent = muted ? 'MUTED' : 'SFX ON';
     }
   }
 

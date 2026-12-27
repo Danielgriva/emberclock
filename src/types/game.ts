@@ -73,6 +73,8 @@ export interface UpgradeLevels {
   stasisLens: number;
 }
 
+export type TouchControlsMode = 'auto' | 'on' | 'off';
+
 export interface GameSettings {
   masterVolume: number;
   musicVolume: number;
@@ -83,6 +85,8 @@ export interface GameSettings {
   showDamageNumbers: boolean;
   showFps: boolean;
   highContrastTelegraphs: boolean;
+  touchControlsMode?: TouchControlsMode;
+  hapticsEnabled?: boolean;
 }
 
 export interface PlayerState {

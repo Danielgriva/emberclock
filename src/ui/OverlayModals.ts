@@ -15,6 +15,7 @@ import type {
   GameSettings,
   RunSummary,
   SaveSlotData,
+  TouchControlsMode,
 } from '../types/game';
 
 function appendNodes(parent: Node, ...nodes: Node[]): void {
@@ -167,6 +168,7 @@ export class PauseModal {
 export interface SettingsModalCallbacks {
   onClose: () => void;
   onSettingsChanged: (settings: GameSettings) => void;
+  onToggleFullscreen?: () => void;
 }
 
 export class SettingsModal {
@@ -186,6 +188,8 @@ export class SettingsModal {
   private damageNumToggle!: HTMLInputElement;
   private fpsToggle!: HTMLInputElement;
   private contrastToggle!: HTMLInputElement;
+  private touchModeSelect!: HTMLSelectElement;
+  private hapticsToggle!: HTMLInputElement;
 
   constructor(callbacks: SettingsModalCallbacks) {
     this.callbacks = callbacks;
@@ -228,7 +232,7 @@ export class SettingsModal {
     const grid = document.createElement('div');
     grid.className = 'settings-grid';
 
-    // Left column: Audio + Display
+    // Left column: Audio + Display + Mobile Touch
     const leftCol = document.createElement('div');
     leftCol.style.display = 'flex';
     leftCol.style.flexDirection = 'column';
@@ -270,8 +274,37 @@ export class SettingsModal {
     visualSec.className = 'settings-section';
     const visH = document.createElement('h3');
     visH.className = 'settings-section__title';
-    visH.textContent = 'Display & Accessibility';
+    visH.textContent = 'Display, Touch & Accessibility';
     appendNodes(visualSec, visH);
+
+    const touchModeRow = document.createElement('label');
+    touchModeRow.className = 'setting-row';
+    touchModeRow.htmlFor = 'setting-touch-mode';
+    const touchLbl = document.createElement('span');
+    touchLbl.textContent = 'Touch Controls';
+    this.touchModeSelect = document.createElement('select');
+    this.touchModeSelect.id = 'setting-touch-mode';
+    this.touchModeSelect.className = 'ec-input';
+    this.touchModeSelect.style.width = '164px';
+    this.touchModeSelect.style.padding = '6px 10px';
+    this.touchModeSelect.innerHTML =
+      '<option value="auto">Auto (Detect)</option>' +
+      '<option value="on">Always On</option>' +
+      '<option value="off">Off</option>';
+    this.touchModeSelect.addEventListener('change', () => {
+      audioEngine.playSfx('ui_click', 0.5);
+      this.patchSettings({
+        touchControlsMode: this.touchModeSelect.value as TouchControlsMode,
+      });
+    });
+    appendNodes(touchModeRow, touchLbl, this.touchModeSelect);
+
+    const hapticsRow = this.createToggleRow(
+      'setting-haptics',
+      'Haptic Feedback (Vibration)',
+      (c) => this.patchSettings({ hapticsEnabled: c }),
+    );
+    this.hapticsToggle = hapticsRow.input;
 
     const shakeRow = this.createToggleRow('setting-screen-shake', 'Combat Screen Shake', (c) =>
       this.patchSettings({ screenShake: c }),
@@ -300,7 +333,32 @@ export class SettingsModal {
     );
     this.contrastToggle = contrastRow.input;
 
-    appendNodes(visualSec, shakeRow.row, rmRow.row, dmgRow.row, fpsRow.row, contrastRow.row);
+    const fsRow = document.createElement('div');
+    fsRow.className = 'setting-row';
+    const fsLbl = document.createElement('span');
+    fsLbl.textContent = 'Fullscreen Display';
+    const fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.id = 'btn-settings-fullscreen';
+    fsBtn.className = 'ec-btn ec-btn--sm';
+    fsBtn.textContent = 'Toggle Fullscreen';
+    fsBtn.addEventListener('click', () => {
+      audioEngine.playSfx('ui_click', 0.55);
+      this.callbacks.onToggleFullscreen?.();
+    });
+    appendNodes(fsRow, fsLbl, fsBtn);
+
+    appendNodes(
+      visualSec,
+      touchModeRow,
+      hapticsRow.row,
+      shakeRow.row,
+      rmRow.row,
+      dmgRow.row,
+      fpsRow.row,
+      contrastRow.row,
+      fsRow,
+    );
     appendNodes(leftCol, audioSec, visualSec);
 
     // Right column: Controls Reference
@@ -471,6 +529,8 @@ export class SettingsModal {
     this.damageNumToggle.checked = this.settings.showDamageNumbers;
     this.fpsToggle.checked = this.settings.showFps;
     this.contrastToggle.checked = this.settings.highContrastTelegraphs;
+    this.touchModeSelect.value = this.settings.touchControlsMode ?? 'auto';
+    this.hapticsToggle.checked = this.settings.hapticsEnabled ?? true;
   }
 
   public mount(container: HTMLElement): void {
@@ -1568,6 +1628,17 @@ export class ToastManager {
   }
 
   public show(opts: ToastOptions): void {
+    const isCompactViewport =
+      typeof window !== 'undefined' &&
+      (window.innerWidth <= 900 || window.innerHeight <= 500);
+    const maxVisibleToasts = isCompactViewport ? 2 : 4;
+    while (
+      this.container.children.length >= maxVisibleToasts &&
+      this.container.firstElementChild
+    ) {
+      this.container.firstElementChild.remove();
+    }
+
     const toast = document.createElement('div');
     toast.className = 'ec-toast';
 

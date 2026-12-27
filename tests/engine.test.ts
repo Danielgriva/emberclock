@@ -349,6 +349,117 @@ describe('InputManager', () => {
     expect(back.x).toBeCloseTo(world.x, 5);
     expect(back.y).toBeCloseTo(world.y, 5);
   });
+
+  it('filters touch joystick deadzone (< 0.12) and normalizes diagonal vectors (> 1)', () => {
+    const input = new InputManager();
+
+    // Below 0.12 deadzone -> zeroed
+    input.setTouchMoveVector(0.08, -0.06); // mag = 0.10 <= 0.12
+    expect(input.getMoveVector()).toEqual({ x: 0, y: 0 });
+    expect(input.isTouchActive()).toBe(true);
+
+    // Partial analog magnitude preserved
+    input.setTouchMoveVector(0.5, 0);
+    expect(input.getMoveVector()).toEqual({ x: 0.5, y: 0 });
+
+    // Diagonal (1, 1) normalized to unit length
+    input.setTouchMoveVector(1, 1);
+    const diag = input.getMoveVector();
+    expect(Math.hypot(diag.x, diag.y)).toBeCloseTo(1, 5);
+    expect(diag.x).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(diag.y).toBeCloseTo(Math.SQRT1_2, 5);
+
+    // Non-finite inputs safely zero out
+    input.setTouchMoveVector(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(input.getMoveVector()).toEqual({ x: 0, y: 0 });
+  });
+
+  it('supports simultaneous multi-touch actions with 140ms buffering, hold/release, and zero-stick clearing', () => {
+    const input = new InputManager({ bufferWindowMs: 140 });
+
+    // Simultaneous multi-touch press: attack + dash + stasis + overdrive
+    input.triggerTouchAction('attack', true, 1000);
+    input.triggerTouchAction('dash', true, 1010);
+    input.triggerTouchAction('stasis', true, 1020);
+    input.triggerTouchAction('overdrive', true, 1025);
+
+    expect(input.isActionHeld('attack')).toBe(true);
+    expect(input.isActionHeld('dash')).toBe(true);
+    expect(input.isActionHeld('stasis')).toBe(true);
+    expect(input.isActionHeld('overdrive')).toBe(true);
+    expect(input.wasJustPressed('overdrive')).toBe(true);
+
+    // 140ms input buffer consumes once within window
+    expect(input.hasBuffered('attack', 1100)).toBe(true);
+    expect(input.consumeBuffered('attack', 1100)).toBe(true);
+    expect(input.consumeBuffered('attack', 1105)).toBe(false);
+
+    // Stasis expires past 140ms window
+    expect(input.hasBuffered('stasis', 1161)).toBe(false);
+    expect(input.consumeBuffered('stasis', 1161)).toBe(false);
+
+    // Attack hold duration tracks continuously until release
+    expect(input.getAttackHoldDurationMs(1250)).toBe(250);
+
+    // Releasing one action keeps others held (independent multi-touch)
+    input.triggerTouchAction('dash', false, 1260);
+    expect(input.isActionHeld('dash')).toBe(false);
+    expect(input.isActionHeld('attack')).toBe(true);
+    expect(input.isActionHeld('stasis')).toBe(true);
+
+    // clearTouchInputs zeroes touch move + held actions cleanly
+    input.setTouchMoveVector(0.8, 0.2);
+    input.clearTouchInputs();
+    expect(input.getMoveVector()).toEqual({ x: 0, y: 0 });
+    expect(input.isActionHeld('attack')).toBe(false);
+    expect(input.isActionHeld('stasis')).toBe(false);
+    expect(input.isActionHeld('overdrive')).toBe(false);
+    expect(input.getAttackHoldDurationMs(1300)).toBe(0);
+
+    // clearAllInputs also clears touch state + buffers with zero stick
+    input.setTouchMoveVector(-0.7, 0.4);
+    input.triggerTouchAction('rewind', true, 1400);
+    input.clearAllInputs();
+    expect(input.getMoveVector()).toEqual({ x: 0, y: 0 });
+    expect(input.isActionHeld('rewind')).toBe(false);
+    expect(input.hasBuffered('rewind', 1420)).toBe(false);
+  });
+
+  it('tracks isTouchActive transitions and resolves touch aim priority without snapping to (0, 0)', () => {
+    const input = new InputManager();
+    const cam = { x: 500, y: 500, zoom: 1, viewportWidth: 1280, viewportHeight: 720, originCentered: true };
+    const playerPos = { x: 500, y: 500 };
+
+    // Mouse moves to top-left (0, 0) -> desktop mode
+    input.simulatePointerMove(0, 0);
+    expect(input.isTouchActive()).toBe(false);
+
+    // Touch move down-right (+1, +1 -> +45 deg) flips isTouchActive true and drives aim
+    input.setTouchMoveVector(1, 1);
+    expect(input.isTouchActive()).toBe(true);
+    expect(input.getAimAngle(playerPos, cam)).toBeCloseTo(Math.PI / 4, 4);
+
+    // Explicit touch aim overrides move direction (straight up = -PI/2)
+    input.setTouchAimVector(0, -1);
+    expect(input.getAimAngle(playerPos, cam)).toBeCloseTo(-Math.PI / 2, 4);
+
+    // Clearing touch aim falls back to active touch move vector (+45 deg)
+    input.clearTouchAim();
+    expect(input.getAimAngle(playerPos, cam)).toBeCloseTo(Math.PI / 4, 4);
+
+    // Releasing joystick preserves last non-zero touch facing (+45 deg) — NEVER snaps to mouse (0, 0)!
+    input.setTouchMoveVector(0, 0);
+    expect(input.getAimAngle(playerPos, cam)).toBeCloseTo(Math.PI / 4, 4);
+
+    // Explicit desktop keyboard or mouse input flips isTouchActive back to false
+    input.simulateKeyDown('KeyW', 2000);
+    expect(input.isTouchActive()).toBe(false);
+    input.triggerTouchAction('parry', true, 2050);
+    expect(input.isTouchActive()).toBe(true);
+    input.simulatePointerMove(900, 360);
+    expect(input.isTouchActive()).toBe(false);
+    expect(input.getAimAngle(playerPos, cam)).toBeCloseTo(0, 4);
+  });
 });
 
 describe('ChronoSystem', () => {

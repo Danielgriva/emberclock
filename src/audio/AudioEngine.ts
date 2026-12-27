@@ -51,9 +51,24 @@ export interface IAudioEngine {
   dispose(): void;
 }
 
+interface GlobalDocumentHost {
+  visibilityState?: string;
+  addEventListener?: (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => void;
+  removeEventListener?: (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) => void;
+}
+
 interface GlobalAudioHost {
   AudioContext?: typeof AudioContext;
   webkitAudioContext?: typeof AudioContext;
+  document?: GlobalDocumentHost;
   addEventListener?: (
     type: string,
     listener: EventListenerOrEventListenerObject,
@@ -76,7 +91,7 @@ const STASIS_REVERB_WET = 0.5;
 const BASE_REVERB_DRY = 0.86;
 const STASIS_REVERB_DRY = 0.68;
 
-const GESTURE_EVENTS = ['pointerdown', 'click', 'keydown', 'touchstart'] as const;
+const GESTURE_EVENTS = ['touchstart', 'touchend', 'pointerdown', 'click', 'keydown'] as const;
 
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
@@ -180,24 +195,62 @@ export class AudioEngine implements IAudioEngine {
   private currentMood: MusicMood = 'silent';
   private timeWarp = 0;
   private gestureBound = false;
+  private visibilityBound = false;
+  private iosHardwarePrimed = false;
   private disposed = false;
 
   private readonly handleUserGesture = (): void => {
+    // Synchronous call into unlock() preserves mobile user-activation token
+    // for ctx.resume() and iOS silent buffer priming before any microtask tick.
     void this.unlock();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (this.disposed) return;
+    const doc = (globalThis as unknown as GlobalAudioHost).document;
+    if (!doc || doc.visibilityState !== 'visible') return;
+    if (!this.ctx) return;
+
+    // Returning from lock-screen / phone notification on iOS Safari or Android Chrome
+    // may leave AudioContext in 'suspended' or iOS 'interrupted' state.
+    if (this.ctx.state !== 'running') {
+      this.iosHardwarePrimed = false;
+      this.bindGestureUnlock();
+      try {
+        const resumePromise = this.ctx.resume();
+        if (resumePromise && typeof resumePromise.then === 'function') {
+          void resumePromise
+            .then(() => {
+              if (!this.disposed && this.ctx && this.ctx.state === 'running') {
+                this.unbindGestureUnlock();
+              }
+            })
+            .catch(() => {
+              // Keep gesture unlock armed for the player's next tap
+            });
+        }
+      } catch {
+        // Keep gesture unlock armed for the player's next tap
+      }
+    }
   };
 
   constructor() {
     this.bindGestureUnlock();
+    this.bindVisibilityRecovery();
   }
 
-  /** Attach lightweight one-time browser gesture listeners to unlock AudioContext cleanly. */
+  /** Attach capture-phase gesture listeners to unlock AudioContext cleanly on desktop & mobile. */
   private bindGestureUnlock(): void {
     if (this.gestureBound || this.disposed) return;
     const host = globalThis as unknown as GlobalAudioHost;
     if (typeof host.addEventListener !== 'function') return;
 
     for (let i = 0; i < GESTURE_EVENTS.length; i++) {
-      host.addEventListener(GESTURE_EVENTS[i], this.handleUserGesture, { passive: true });
+      host.addEventListener(GESTURE_EVENTS[i], this.handleUserGesture, {
+        passive: true,
+        capture: true,
+      });
     }
     this.gestureBound = true;
   }
@@ -207,10 +260,29 @@ export class AudioEngine implements IAudioEngine {
     const host = globalThis as unknown as GlobalAudioHost;
     if (typeof host.removeEventListener === 'function') {
       for (let i = 0; i < GESTURE_EVENTS.length; i++) {
-        host.removeEventListener(GESTURE_EVENTS[i], this.handleUserGesture);
+        host.removeEventListener(GESTURE_EVENTS[i], this.handleUserGesture, true);
       }
     }
     this.gestureBound = false;
+  }
+
+  /** Re-arm unlock recovery if mobile OS suspends audio during background/lock-screen. */
+  private bindVisibilityRecovery(): void {
+    if (this.visibilityBound || this.disposed) return;
+    const doc = (globalThis as unknown as GlobalAudioHost).document;
+    if (!doc || typeof doc.addEventListener !== 'function') return;
+
+    doc.addEventListener('visibilitychange', this.handleVisibilityChange);
+    this.visibilityBound = true;
+  }
+
+  private unbindVisibilityRecovery(): void {
+    if (!this.visibilityBound) return;
+    const doc = (globalThis as unknown as GlobalAudioHost).document;
+    if (doc && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.visibilityBound = false;
   }
 
   /** Lazily construct the AudioContext and full studio routing graph on first use. */
@@ -350,16 +422,49 @@ export class AudioEngine implements IAudioEngine {
     }
   }
 
-  /** Unlock and resume the Web Audio context cleanly on first user interaction. */
+  /**
+   * Play a 1-sample silent AudioBufferSourceNode synchronously inside a user
+   * gesture to prime iOS Safari's audio output hardware.
+   */
+  private primeMobileAudioHardware(ctx: AudioContext): void {
+    if (this.iosHardwarePrimed) return;
+    try {
+      const silentBuffer = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuffer;
+      src.connect(ctx.destination);
+      src.onended = () => {
+        try {
+          src.disconnect();
+        } catch {
+          // Ignore
+        }
+      };
+      src.start(0);
+      this.iosHardwarePrimed = true;
+    } catch {
+      // Headless / mock or blocked audio context — ignore gracefully
+    }
+  }
+
+  /**
+   * Unlock and resume the Web Audio context cleanly on first user interaction.
+   * Synchronously primes iOS Safari hardware with a 1-sample silent buffer and
+   * invokes ctx.resume() before awaiting so mobile gesture activation is preserved.
+   */
   public async unlock(): Promise<void> {
     if (this.disposed) return;
     if (!this.ensureInitialized() || !this.ctx) return;
 
+    const ctx = this.ctx;
     try {
-      if (this.ctx.state === 'suspended') {
-        await this.ctx.resume();
+      // Prime iOS Safari hardware & initiate resume synchronously in gesture stack
+      this.primeMobileAudioHardware(ctx);
+      const resumePromise = ctx.state !== 'running' ? ctx.resume() : null;
+      if (resumePromise) {
+        await resumePromise;
       }
-      if (this.ctx.state === 'running') {
+      if (!this.disposed && this.ctx === ctx && ctx.state === 'running') {
         this.unbindGestureUnlock();
       }
     } catch {
@@ -529,7 +634,7 @@ export class AudioEngine implements IAudioEngine {
   public triggerRewindWarp(): void {
     if (this.settings.muted) return;
     if (!this.ensureInitialized() || !this.ctx || !this.masterCompressor) return;
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       void this.unlock();
     }
 
@@ -619,7 +724,7 @@ export class AudioEngine implements IAudioEngine {
     if (this.settings.muted || this.settings.sfxVolume <= 0.001) return;
     if (!this.ensureInitialized() || !this.ctx || !this.sfxBus) return;
 
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       void this.unlock();
       return;
     }
@@ -647,7 +752,7 @@ export class AudioEngine implements IAudioEngine {
   public playDialogueBlip(speakerId: SpeakerId | string): void {
     if (this.settings.muted || this.settings.sfxVolume <= 0.001) return;
     if (!this.ensureInitialized() || !this.ctx || !this.sfxBus) return;
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       void this.unlock();
       return;
     }
@@ -667,6 +772,7 @@ export class AudioEngine implements IAudioEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.unbindGestureUnlock();
+    this.unbindVisibilityRecovery();
 
     if (this.sequencer) {
       this.sequencer.dispose();

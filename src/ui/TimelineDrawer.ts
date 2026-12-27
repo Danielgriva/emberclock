@@ -55,9 +55,11 @@ export class TimelineDrawer {
     unlockedEndings: [],
   };
 
-  private isPanning = false;
+  private panPointerId: number | null = null;
   private panStartX = 0;
-  private panStartScroll = 0;
+  private panStartY = 0;
+  private panStartScrollLeft = 0;
+  private panStartScrollTop = 0;
 
   constructor(callbacks: TimelineDrawerCallbacks) {
     this.callbacks = callbacks;
@@ -76,14 +78,14 @@ export class TimelineDrawer {
 
     // Header
     const header = document.createElement('header');
-    header.className = 'ec-modal__header';
+    header.className = 'ec-modal__header timeline-header';
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'ec-modal__title-wrap';
 
     const eyebrow = document.createElement('span');
     eyebrow.className = 'ec-modal__eyebrow';
-    eyebrow.textContent = 'SEVEN ERAS OF AETHEL-VANE • INTERACTIVE CAUSALITY MAP';
+    eyebrow.textContent = 'SEVEN ERAS OF AETHEL-VANE • CAUSALITY MAP';
 
     const title = document.createElement('h2');
     title.className = 'ec-modal__title';
@@ -92,14 +94,12 @@ export class TimelineDrawer {
     appendNodes(titleWrap, eyebrow, title);
 
     const headerActions = document.createElement('div');
-    headerActions.style.display = 'flex';
-    headerActions.style.alignItems = 'center';
-    headerActions.style.gap = '12px';
+    headerActions.className = 'timeline-header__actions';
 
     this.progressLabelEl = document.createElement('span');
     this.progressLabelEl.className = 'ec-tag';
     this.progressLabelEl.id = 'timeline-discovery-count';
-    this.progressLabelEl.textContent = '0 / 20 Nodes Discovered';
+    this.progressLabelEl.textContent = '0 / 20 Nodes';
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -197,21 +197,44 @@ export class TimelineDrawer {
     appendNodes(this.canvasEl, erasRow, this.graphAreaEl);
     appendNodes(this.scrollEl, this.canvasEl);
 
-    // Drag-to-pan support
-    this.scrollEl.addEventListener('mousedown', (e) => {
+    // Touch + Mouse drag-to-pan support via Pointer Events
+    const stopPan = (e: PointerEvent): void => {
+      if (this.panPointerId !== e.pointerId) return;
+      this.panPointerId = null;
+      if (this.scrollEl.hasPointerCapture(e.pointerId)) {
+        try {
+          this.scrollEl.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+
+    this.scrollEl.addEventListener('pointerdown', (e) => {
       const target = e.target as HTMLElement | null;
       if (target && target.closest('button')) return;
-      this.isPanning = true;
+      this.panPointerId = e.pointerId;
       this.panStartX = e.clientX;
-      this.panStartScroll = this.scrollEl.scrollLeft;
+      this.panStartY = e.clientY;
+      this.panStartScrollLeft = this.scrollEl.scrollLeft;
+      this.panStartScrollTop = this.scrollEl.scrollTop;
+      try {
+        this.scrollEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore on synthetic pointers
+      }
     });
-    window.addEventListener('mousemove', (e) => {
-      if (!this.isPanning) return;
-      this.scrollEl.scrollLeft = this.panStartScroll - (e.clientX - this.panStartX);
+
+    this.scrollEl.addEventListener('pointermove', (e) => {
+      if (this.panPointerId !== e.pointerId) return;
+      e.preventDefault();
+      this.scrollEl.scrollLeft = this.panStartScrollLeft - (e.clientX - this.panStartX);
+      this.scrollEl.scrollTop = this.panStartScrollTop - (e.clientY - this.panStartY);
     });
-    window.addEventListener('mouseup', () => {
-      this.isPanning = false;
-    });
+
+    this.scrollEl.addEventListener('pointerup', stopPan);
+    this.scrollEl.addEventListener('pointercancel', stopPan);
+    this.scrollEl.addEventListener('lostpointercapture', stopPan);
 
     appendNodes(viewportWrap, toolbar, this.scrollEl);
 
@@ -293,7 +316,7 @@ export class TimelineDrawer {
     }
 
     appendNodes(this.graphAreaEl, svg);
-    this.progressLabelEl.textContent = `${discoveredCount} / ${TIMELINE_NODES.length} Nodes Discovered`;
+    this.progressLabelEl.textContent = `${discoveredCount} / ${TIMELINE_NODES.length} Nodes`;
 
     // Render interactive Node cards
     for (const node of TIMELINE_NODES) {

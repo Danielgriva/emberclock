@@ -18,6 +18,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background-color: var(--bg-obsidian-deep);
   color: var(--ink-ivory);
   font-family: var(--font-ui);
@@ -25,15 +26,20 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 #app {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-obsidian-deep);
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* Full-screen gameplay canvas */
@@ -46,6 +52,9 @@ body {
   z-index: var(--z-canvas);
   background: var(--bg-obsidian-deep);
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* Utility Visibility */
@@ -380,6 +389,8 @@ select:focus-visible,
 .ec-modal__body {
   flex: 1;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: var(--space-5) var(--space-6);
 }
 
@@ -1127,6 +1138,19 @@ select:focus-visible,
   background: var(--bg-obsidian-elevated);
 }
 
+.hud-action-btn__icon {
+  display: none;
+  font-size: 0.92rem;
+  line-height: 1;
+}
+
+.hud-action-btn--icon-only {
+  min-width: 32px;
+  justify-content: center;
+  padding: 5px 7px;
+  font-size: 0.92rem;
+}
+
 .hud-fps {
   font-family: var(--font-mono);
   font-size: 0.72rem;
@@ -1686,6 +1710,7 @@ select:focus-visible,
   flex: 1;
   overflow: auto;
   cursor: grab;
+  touch-action: none;
   padding: 18px 24px 28px;
 }
 
@@ -2783,9 +2808,401 @@ select:focus-visible,
   }
 }
 
+/* ==========================================================================
+   11. MOBILE DUAL-THUMB TOUCH CONTROLS (BRASS & OBSIDIAN RIG)
+   ========================================================================== */
+
+.touch-controls {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-touch);
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.touch-move-zone {
+  position: absolute;
+  left: 0;
+  top: calc(108px + var(--safe-top));
+  bottom: 0;
+  width: 46vw;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-joystick-guide {
+  position: absolute;
+  left: calc(22px + var(--safe-left));
+  bottom: calc(22px + var(--safe-bottom));
+  width: 108px;
+  height: 108px;
+  border-radius: 50%;
+  border: 1px dashed rgba(217, 155, 38, 0.34);
+  background: radial-gradient(circle, rgba(25, 21, 18, 0.42) 0%, rgba(14, 11, 9, 0.16) 72%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.68;
+  transition: opacity var(--dur-fast) ease;
+  pointer-events: none;
+}
+
+.touch-joystick-guide.is-active {
+  opacity: 0.12;
+}
+
+.touch-joystick-guide__knob {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(217, 155, 38, 0.42);
+  background: rgba(39, 33, 28, 0.64);
+}
+
+.touch-joystick-guide__label {
+  position: absolute;
+  bottom: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.16em;
+  color: var(--ink-muted);
+}
+
+.touch-joystick-ring {
+  position: absolute;
+  width: 118px;
+  height: 118px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--brass-primary);
+  background: radial-gradient(circle, rgba(29, 25, 22, 0.54) 0%, rgba(14, 11, 9, 0.24) 74%);
+  box-shadow: inset 0 0 0 4px rgba(217, 155, 38, 0.1), 0 8px 24px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.touch-joystick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 32%, var(--brass-bright) 0%, var(--brass-aged) 58%, #593a0b 100%);
+  border: 2px solid var(--ink-ivory);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
+.touch-action-cluster {
+  position: absolute;
+  right: calc(14px + var(--safe-right));
+  bottom: calc(14px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.touch-interact-pill {
+  pointer-events: auto;
+  touch-action: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 16px;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-ivory);
+  background: linear-gradient(180deg, rgba(46, 158, 143, 0.94) 0%, rgba(26, 91, 82, 0.96) 100%);
+  border: 1px solid var(--verdigris-bright);
+  border-radius: 999px;
+  box-shadow: var(--shadow-panel);
+  cursor: pointer;
+}
+
+.touch-interact-pill.is-pressed {
+  transform: scale(0.95);
+}
+
+.touch-interact-pill__icon {
+  color: var(--brass-bright);
+}
+
+.touch-action-pad {
+  position: relative;
+  width: 214px;
+  height: 204px;
+  pointer-events: none;
+}
+
+.touch-btn {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+  color: var(--ink-ivory);
+  background: radial-gradient(circle at 32% 28%, rgba(45, 38, 32, 0.9) 0%, rgba(20, 17, 15, 0.88) 100%);
+  border: 2px solid var(--border-brass-strong);
+  box-shadow: var(--shadow-card), inset 0 1px 0 rgba(244, 236, 216, 0.12);
+  transition: transform 80ms var(--ease-snap), border-color var(--dur-fast) ease, opacity var(--dur-fast) ease;
+}
+
+.touch-btn.is-pressed {
+  transform: scale(0.91);
+  border-color: var(--ink-ivory);
+}
+
+.touch-btn.is-cooldown {
+  border-color: rgba(244, 236, 216, 0.18);
+}
+
+.touch-btn.is-active {
+  border-color: var(--verdigris-bright);
+  background: radial-gradient(circle at 35% 30%, rgba(46, 158, 143, 0.56) 0%, rgba(20, 17, 15, 0.9) 100%);
+}
+
+/* Ergonomic Curved Radial Layout Around Primary Slash */
+.touch-btn--attack {
+  right: 4px;
+  bottom: 4px;
+  width: 74px;
+  height: 74px;
+  border-color: var(--ember-bright);
+  background: radial-gradient(circle at 34% 30%, rgba(224, 79, 46, 0.86) 0%, rgba(124, 34, 17, 0.92) 72%, rgba(36, 18, 14, 0.95) 100%);
+}
+
+.touch-btn--attack .touch-btn__icon {
+  font-size: 1.45rem;
+}
+
+.touch-btn--dash {
+  right: 92px;
+  bottom: 8px;
+  width: 56px;
+  height: 56px;
+}
+
+.touch-btn--parry {
+  right: 84px;
+  bottom: 76px;
+  width: 56px;
+  height: 56px;
+  border-color: var(--brass-bright);
+}
+
+.touch-btn--stasis {
+  right: 148px;
+  bottom: 66px;
+  width: 56px;
+  height: 56px;
+  border-color: rgba(240, 196, 93, 0.68);
+}
+
+.touch-btn--rewind {
+  right: 14px;
+  bottom: 92px;
+  width: 56px;
+  height: 56px;
+  border-color: rgba(72, 196, 178, 0.72);
+}
+
+.touch-btn--overdrive {
+  right: 82px;
+  bottom: 144px;
+  width: 48px;
+  height: 48px;
+  border-color: var(--brass-bright);
+  background: radial-gradient(circle at 35% 30%, rgba(217, 155, 38, 0.44) 0%, rgba(24, 19, 14, 0.9) 100%);
+}
+
+.touch-btn--overdrive.is-dimmed {
+  opacity: 0.36;
+  border-color: var(--border-ink);
+}
+
+.touch-btn--overdrive.is-ready-pulse {
+  opacity: 1;
+  animation: ecOverdrivePulse 1.5s ease-in-out infinite;
+}
+
+.touch-btn__svg {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+
+.touch-btn__ring-bg {
+  fill: none;
+  stroke: rgba(244, 236, 216, 0.08);
+  stroke-width: 3;
+}
+
+.touch-btn__ring-fg {
+  fill: none;
+  stroke: var(--brass-primary);
+  stroke-width: 3;
+  transition: stroke-dashoffset 60ms linear;
+}
+
+.touch-btn--rewind .touch-btn__ring-fg {
+  stroke: var(--verdigris-bright);
+}
+
+.touch-btn__icon {
+  font-size: 1.05rem;
+  line-height: 1;
+  z-index: 1;
+}
+
+.touch-btn__label {
+  font-family: var(--font-mono);
+  font-size: 0.52rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-parchment);
+  z-index: 1;
+}
+
+.touch-btn__cd {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink-ivory);
+  background: rgba(14, 11, 9, 0.68);
+  z-index: 2;
+}
+
+.touch-btn__charges {
+  position: absolute;
+  top: -4px;
+  right: -2px;
+  display: flex;
+  gap: 2px;
+  padding: 2px 4px;
+  background: var(--bg-obsidian-panel);
+  border: 1px solid var(--border-brass);
+  border-radius: var(--radius-xs);
+  z-index: 3;
+}
+
+.touch-btn__charge-pip {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--brass-bright);
+}
+
+.touch-btn__charge-pip.is-spent {
+  background: var(--ink-dim);
+  opacity: 0.35;
+}
+
+@keyframes ecOverdrivePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    border-color: var(--brass-primary);
+  }
+  50% {
+    transform: scale(1.06);
+    border-color: var(--ink-ivory);
+  }
+}
+
+.timeline-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   TOUCH-ACTIVE MODE OVERRIDES (PHONES & TABLETS)
+   ========================================================================== */
+
+#app.is-touch-active .hud-controls-hint,
+#app.is-touch-active .hud-hotbar,
+#app.is-touch-active .hud-interact-banner {
+  display: none !important;
+}
+
+#app.is-touch-active .hud-action-btn__key {
+  display: none;
+}
+
+#app.is-touch-active .hud-action-btn__icon {
+  display: inline;
+}
+
+/* Position Toasts Above Bottom-Right Touch Action Cluster & Well Below Boss HP Bar */
+#app.is-touch-active .toast-container {
+  top: auto;
+  bottom: calc(228px + var(--safe-bottom));
+  left: 12px;
+  right: 12px;
+  transform: none;
+  width: auto;
+  max-width: 366px;
+  margin: 0 auto;
+  flex-direction: column-reverse;
+  gap: 6px;
+}
+
+#app.is-touch-active .ec-toast {
+  padding: 7px 10px;
+  gap: 8px;
+}
+
+#app.is-touch-active .ec-toast__emblem {
+  width: 28px;
+  height: 28px;
+  font-size: 0.95rem;
+}
+
+#app.is-touch-active .ec-toast__eyebrow {
+  font-size: 0.6rem;
+}
+
+#app.is-touch-active .ec-toast__title {
+  font-size: 0.8rem;
+}
+
+#app.is-touch-active .ec-toast__desc {
+  font-size: 0.72rem;
+  line-height: 1.3;
+}
+
+/* ==========================================================================
+   RESPONSIVE BREAKPOINTS (TABLET, PORTRAIT PHONE, SHORT LANDSCAPE PHONE)
+   ========================================================================== */
+
 @media (max-width: 1024px) {
   .title-screen {
-    grid-template-columns: minmax(320px, 460px) 1fr;
+    grid-template-columns: minmax(320px, 440px) 1fr;
   }
 
   .hud__top {
@@ -2809,28 +3226,179 @@ select:focus-visible,
   }
 }
 
-@media (max-width: 780px) {
+/* Portrait Phones & Compact Tablets (<= 768px) */
+@media (max-width: 768px) {
+  /* Title Screen: Full-Width Readable Ledger with Safe-Area Padding */
   .title-screen {
     grid-template-columns: 1fr;
+  }
+
+  .title-screen__backdrop {
+    background-position: center top;
+  }
+
+  .title-screen__scrim {
+    background: linear-gradient(
+      180deg,
+      rgba(16, 13, 11, 0.72) 0%,
+      rgba(18, 15, 12, 0.88) 42%,
+      rgba(14, 11, 9, 0.96) 100%
+    );
+  }
+
+  .title-screen__ledger {
+    border-right: none;
+    box-shadow: none;
+    padding:
+      calc(16px + var(--safe-top))
+      calc(16px + var(--safe-right))
+      calc(16px + var(--safe-bottom))
+      calc(16px + var(--safe-left));
+  }
+
+  .title-screen__heading {
+    font-size: clamp(1.7rem, 7.6vw, 2.3rem);
+    letter-spacing: 0.1em;
+  }
+
+  .title-menu-btn {
+    min-height: 44px;
+    padding: 10px 14px;
   }
 
   .title-screen__showcase {
     display: none;
   }
 
+  /* Compact Two-Row Mobile Top HUD */
+  .hud {
+    padding:
+      calc(6px + var(--safe-top))
+      calc(10px + var(--safe-right))
+      calc(8px + var(--safe-bottom))
+      calc(10px + var(--safe-left));
+    overflow: hidden;
+  }
+
   .hud__top {
-    grid-template-columns: 1fr;
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'vitals right'
+      'center center';
+    gap: 6px;
+  }
+
+  .hud-vitals {
+    grid-area: vitals;
+    min-width: 0;
+    max-width: 100%;
+    padding: 7px 9px;
+    gap: 5px;
+    overflow: hidden;
+  }
+
+  .hud-bar-meta {
+    font-size: 0.65rem;
+  }
+
+  .hud-bar-track {
+    height: 9px;
+  }
+
+  .hud-relics-strip {
+    min-height: 22px;
+    gap: 4px;
+  }
+
+  .hud-relic-pip {
+    width: 22px;
+    height: 22px;
+    font-size: 0.76rem;
   }
 
   .hud-right {
-    align-items: flex-start;
+    grid-area: right;
+    min-width: 0;
+    align-items: flex-end;
+    gap: 6px;
   }
 
-  .hud-minimap-bezel {
+  .hud-actions {
+    gap: 4px;
+  }
+
+  .hud-action-btn {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 6px 8px;
+    justify-content: center;
+  }
+
+  .hud-action-btn__key {
+    display: none;
+  }
+
+  .hud-action-btn__icon {
+    display: inline;
+  }
+
+  .hud-center {
+    grid-area: center;
+    grid-column: 1 / -1;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    align-items: stretch;
+    gap: 5px;
+  }
+
+  .hud-objective-bar {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 5px 10px;
+  }
+
+  .hud-chapter-title {
+    font-size: 0.72rem;
+  }
+
+  .hud-objective-text {
+    font-size: 0.7rem;
+  }
+
+  .hud-boss {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 6px 10px;
+  }
+
+  .hud-boss__portrait {
+    width: 34px;
+    height: 34px;
+  }
+
+  .hud-boss__header {
+    min-width: 0;
+  }
+
+  .hud-boss__name {
+    font-size: 0.78rem;
+  }
+
+  .hud-boss__title {
     display: none;
   }
 
   .hud__bottom {
+    left: 10px;
+    right: 10px;
+    bottom: calc(10px + var(--safe-bottom));
     grid-template-columns: 1fr;
     justify-items: center;
   }
@@ -2839,22 +3407,168 @@ select:focus-visible,
     display: none;
   }
 
+  /* Toast Stack Above Bottom Touch Rig on Portrait Mobile (Zero Boss Bar Overlap) */
+  .toast-container {
+    top: auto;
+    bottom: calc(228px + var(--safe-bottom));
+    left: 12px;
+    right: 12px;
+    transform: none;
+    width: auto;
+    max-width: 366px;
+    margin: 0 auto;
+    flex-direction: column-reverse;
+    gap: 6px;
+  }
+
+  /* Full-Bleed Responsive Mobile Modals */
+  .ec-modal-backdrop {
+    padding: 0;
+  }
+
+  .ec-modal,
+  .ec-modal--narrow,
+  .ec-modal--medium,
+  .ec-modal--wide {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+
+  .ec-modal__header {
+    padding:
+      calc(10px + var(--safe-top))
+      calc(12px + var(--safe-right))
+      10px
+      calc(12px + var(--safe-left));
+    gap: 8px;
+  }
+
+  .ec-modal__title-wrap {
+    min-width: 0;
+    flex: 1 1 160px;
+  }
+
+  .ec-modal__header .ec-btn {
+    min-height: 38px;
+    padding: 6px 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .ec-modal__title {
+    font-size: 1.12rem;
+  }
+
+  .ec-modal__body {
+    padding: 14px calc(14px + var(--safe-right)) calc(18px + var(--safe-bottom)) calc(14px + var(--safe-left));
+  }
+
+  .ec-modal__footer {
+    padding: 10px calc(14px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(14px + var(--safe-left));
+    flex-wrap: wrap;
+  }
+
+  .ec-tabs {
+    padding: 0 12px;
+    overflow-x: auto;
+  }
+
+  .ec-tab {
+    padding: 10px 12px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+
+  /* Timeline Drawer Mobile Stack: Graph Top + Compact Bottom Inspector with Sticky Jump */
+  .timeline-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr minmax(190px, 44dvh);
+  }
+
+  .timeline-viewport-wrap {
+    border-right: none;
+    border-bottom: 1px solid var(--border-brass);
+  }
+
+  .timeline-toolbar {
+    padding: 8px 12px;
+    flex-wrap: wrap;
+  }
+
+  .timeline-toolbar__legend span:last-child {
+    display: none;
+  }
+
+  .timeline-inspector__scroll {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .timeline-inspector__banner {
+    height: 76px;
+  }
+
+  .timeline-inspector__footer {
+    padding: 10px 14px calc(10px + var(--safe-bottom));
+  }
+
+  .timeline-inspector__footer .ec-btn {
+    min-height: 44px;
+  }
+
+  /* Mobile Dialogue Overlay */
+  .dialogue-overlay {
+    padding:
+      calc(12px + var(--safe-top))
+      calc(12px + var(--safe-right))
+      calc(14px + var(--safe-bottom))
+      calc(12px + var(--safe-left));
+  }
+
   .dialogue-stage {
     grid-template-columns: 1fr;
+    gap: 8px;
   }
 
   .dialogue-portrait-frame {
-    width: 112px;
-    height: 128px;
+    width: 72px;
+    height: 84px;
   }
 
-  .timeline-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: 1fr 250px;
+  .dialogue-box {
+    padding: 14px 16px 12px;
+    gap: 10px;
   }
 
+  .dialogue-box__text {
+    min-height: 58px;
+    font-size: 0.94rem;
+    line-height: 1.5;
+  }
+
+  .dialogue-choice-btn {
+    min-height: 46px;
+    padding: 10px 12px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  /* Bestiary, Forge, Leaderboard, Save Slots Mobile Reflow */
   .bestiary-layout {
     grid-template-columns: 1fr;
+  }
+
+  .bestiary-list {
+    max-height: 190px;
+  }
+
+  .bestiary-detail__stats {
+    grid-template-columns: repeat(2, 1fr);
   }
 
   .lb-telemetry {
@@ -2863,9 +3577,360 @@ select:focus-visible,
 
   .victory-summary-grid {
     grid-template-columns: 1fr;
+    justify-items: center;
+  }
+
+  .victory-stats-grid {
+    grid-template-columns: repeat(2, 1fr);
+    width: 100%;
+  }
+
+  .victory-submit-form,
+  .cloud-sync-row,
+  .save-slot-card {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .upgrade-list {
     grid-template-columns: 1fr;
   }
+
+  .path-meter-bars {
+    grid-template-columns: 1fr;
+  }
+
+  .chapter-banner {
+    top: max(154px, 22vh);
+  }
+
+  .chapter-banner__card {
+    min-height: 120px;
+    padding: 18px 20px;
+  }
 }
+
+/* Narrow Portrait Phones (<= 600px): Zero Horizontal Overflow 3x2 Icon HUD + Compact Headers */
+@media (max-width: 600px) {
+  .hud {
+    padding:
+      calc(6px + var(--safe-top))
+      calc(8px + var(--safe-right))
+      calc(6px + var(--safe-bottom))
+      calc(8px + var(--safe-left));
+  }
+
+  .hud__top {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .hud-minimap-bezel {
+    display: none;
+  }
+
+  .hud-right {
+    max-width: 120px;
+  }
+
+  /* Compact 3x2 Icon-Only Action Grid (116px total width) */
+  .hud-actions {
+    display: grid;
+    grid-template-columns: repeat(3, 36px);
+    gap: 4px;
+    align-content: start;
+  }
+
+  .hud-action-btn,
+  .hud-action-btn--icon-only {
+    width: 36px;
+    min-width: 36px;
+    height: 34px;
+    min-height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .hud-action-btn__label {
+    display: none;
+  }
+
+  .hud-action-btn__icon {
+    display: inline;
+  }
+
+  .hud-center {
+    grid-column: 1 / -1;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    align-items: stretch;
+  }
+
+  .hud-objective-bar,
+  #hud-boss-bar,
+  .hud-boss {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  /* Timeline & Modal Header Fit Strictly Inside 390px Portrait */
+  .ec-modal__header,
+  .timeline-header {
+    padding:
+      calc(10px + var(--safe-top))
+      calc(10px + var(--safe-right))
+      10px
+      calc(10px + var(--safe-left));
+    gap: 6px 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .ec-modal__title-wrap {
+    min-width: 0;
+    flex: 1 1 160px;
+  }
+
+  .ec-modal__eyebrow {
+    font-size: 0.6rem;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .timeline-header h2,
+  .ec-modal__title {
+    font-size: 1.02rem;
+    letter-spacing: 0.05em;
+  }
+
+  .timeline-header__actions {
+    gap: 6px;
+    flex-shrink: 0;
+    max-width: 100%;
+  }
+
+  #timeline-discovery-count {
+    font-size: 0.66rem;
+    padding: 3px 6px;
+  }
+
+  .ec-modal__header .ec-btn,
+  #btn-timeline-close {
+    padding: 6px 10px;
+    min-height: 36px;
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+
+  .title-menu-btn__meta {
+    display: none;
+  }
+
+  .touch-action-pad {
+    transform: scale(0.94);
+    transform-origin: bottom right;
+  }
+}
+
+/* Short Landscape Phones (e.g. 844x390 iPhone / Pixel Landscape) */
+@media (max-height: 500px) {
+  /* Title Screen: Sleek 2-Column Compact Button Grid */
+  .title-screen {
+    grid-template-columns: 1fr;
+  }
+
+  .title-screen__showcase {
+    display: none;
+  }
+
+  .title-screen__ledger {
+    border-right: none;
+    padding:
+      calc(10px + var(--safe-top))
+      calc(18px + var(--safe-right))
+      calc(10px + var(--safe-bottom))
+      calc(18px + var(--safe-left));
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .title-screen__brand {
+    gap: 3px;
+  }
+
+  .title-screen__crest {
+    width: 34px;
+    height: 34px;
+  }
+
+  .title-screen__heading {
+    font-size: 1.55rem;
+    letter-spacing: 0.1em;
+  }
+
+  .title-screen__subtitle {
+    font-size: 0.74rem;
+    padding-bottom: 4px;
+  }
+
+  .title-screen__tagline {
+    display: none;
+  }
+
+  .title-screen__nav {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin: 4px 0;
+  }
+
+  .title-menu-btn {
+    min-height: 38px;
+    padding: 7px 12px;
+    font-size: 0.78rem;
+  }
+
+  .title-menu-btn__meta {
+    display: none;
+  }
+
+  .title-screen__footer {
+    padding-top: 6px;
+  }
+
+  /* Compact Landscape Combat HUD */
+  .hud {
+    padding:
+      calc(6px + var(--safe-top))
+      calc(10px + var(--safe-right))
+      calc(6px + var(--safe-bottom))
+      calc(10px + var(--safe-left));
+  }
+
+  .hud__top {
+    grid-template-columns: minmax(195px, 235px) 1fr auto;
+    grid-template-areas: none;
+    gap: 8px;
+  }
+
+  .hud-vitals,
+  .hud-center,
+  .hud-right {
+    grid-area: auto;
+  }
+
+  .hud-vitals {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .hud-relics-strip,
+  .hud-minimap-bezel {
+    display: none;
+  }
+
+  .hud-action-btn {
+    min-height: 34px;
+    padding: 4px 8px;
+  }
+
+  .hud-action-btn__label {
+    display: none;
+  }
+
+  .hud-objective-bar {
+    padding: 4px 10px;
+    max-width: min(300px, 34vw);
+  }
+
+  .hud-objective-text {
+    display: none;
+  }
+
+  .hud-boss {
+    width: min(360px, 44vw);
+    padding: 5px 10px;
+  }
+
+  .hud-boss__portrait {
+    width: 30px;
+    height: 30px;
+  }
+
+  /* Landscape Toast Corridor: Bottom-Center Between Joystick & Action Cluster */
+  #app.is-touch-active .toast-container,
+  .toast-container {
+    top: auto;
+    bottom: calc(10px + var(--safe-bottom));
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: min(290px, 38vw);
+    max-width: 290px;
+    margin: 0;
+    flex-direction: column-reverse;
+    gap: 5px;
+  }
+
+  /* Compact Touch Rig for Landscape 390px Height */
+  .touch-move-zone {
+    top: calc(74px + var(--safe-top));
+  }
+
+  .touch-joystick-guide {
+    width: 92px;
+    height: 92px;
+    left: calc(16px + var(--safe-left));
+    bottom: calc(14px + var(--safe-bottom));
+  }
+
+  .touch-action-cluster {
+    right: calc(10px + var(--safe-right));
+    bottom: calc(8px + var(--safe-bottom));
+  }
+
+  .touch-action-pad {
+    transform: scale(0.84);
+    transform-origin: bottom right;
+  }
+
+  /* Compact Landscape Dialogue */
+  .dialogue-stage {
+    grid-template-columns: 96px 1fr;
+    gap: 12px;
+  }
+
+  .dialogue-portrait-frame {
+    width: 96px;
+    height: 112px;
+  }
+
+  .dialogue-box {
+    padding: 10px 14px;
+    gap: 6px;
+  }
+
+  .dialogue-box__text {
+    min-height: 44px;
+    font-size: 0.9rem;
+  }
+
+  .chapter-banner {
+    top: 76px;
+  }
+
+  .chapter-banner__card {
+    min-height: 92px;
+    padding: 12px 20px;
+  }
+}
+
+

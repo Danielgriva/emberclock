@@ -41,24 +41,30 @@ A 60fps 2D Chrono-Action RPG built with **Vite 6**, **TypeScript 5 (strict)**, *
   - `GET /api/stats` — Global run count, average clear time, ending & Chrono Path distributions
   - `POST /api/save` & `GET /api/save/:code` — 8-character cross-browser Cloud Save Sync
 
+### Mobile, Touch Controls & PWA (v1.1.0)
+- **Dual-Thumb Touch Controls**: Floating left-thumb analog virtual joystick (appears wherever your left thumb touches) paired with an ergonomic right-thumb radial action cluster (`Slash`, `Dash`, `Parry`, `Stasis`, `Rewind`, `Overdrive` with live radial cooldown rings) plus a contextual `Interact` tap pill near Lore Shrines and Forge Anvils.
+- **Smart Auto-Aim & Puzzle Targeting**: Automatic target assist locks melee strikes and Chrono Stasis casts onto nearby enemies, bosses, or rotating Chrono-Gears when playing via touch.
+- **Portrait & Landscape Responsive UI**: Safe-area-aware (`viewport-fit=cover`) layouts tuned for both portrait phones (`390×844`) and landscape play (`844×390`), responsive mobile camera zoom, one-tap Fullscreen toggle, and compact toast corridors that never obstruct the Boss HP bar or controls.
+- **Tactile Haptics & Mobile Web Audio**: Configurable `Touch Controls` (`Auto` / `On` / `Off`) and `Haptics` settings, vibration pulses on hits/parries/stasis/rewind, iOS Safari & Android Chrome Web Audio gesture unlock with background-resume recovery, and full **PWA Add-to-Home-Screen** support (`manifest.webmanifest`).
+
 ---
 
 ## Controls
 
-| Action | Keyboard / Mouse | Gamepad |
-| --- | --- | --- |
-| Move | `W` `A` `S` `D` or Arrow Keys | Left Stick |
-| Aim | Mouse Cursor | Right Stick / Move Dir |
-| Blade Combo (3-Hit) | `Left Click` or `J` | `X` / `RB` |
-| Timed Parry / Reflect | `Right Click` or `K` | `LB` / `B` |
-| Chrono Dash | `Space` or `Shift` | `A` |
-| Chrono Stasis | `Q` | `Y` |
-| Echo Rewind | `E` | `LT` |
-| Overdrive | `R` | `RT` |
-| Interact (Shrine / Anvil) | `F` | `A` (near prop) |
-| Visual Timeline | `T` | `View` / `Select` |
-| Forge / Codex | `Tab` / `C` | — |
-| Mute Audio / Pause | `M` / `Esc` | `Start` |
+| Action | Keyboard / Mouse | Touch (Mobile) | Gamepad |
+| --- | --- | --- | --- |
+| Move | `W` `A` `S` `D` or Arrow Keys | Left-Half Floating Virtual Joystick | Left Stick |
+| Aim | Mouse Cursor | Smart Auto-Aim / Move Facing | Right Stick / Move Dir |
+| Blade Combo (3-Hit) | `Left Click` or `J` | Right Thumb `Slash` (hold to chain) | `X` / `RB` |
+| Timed Parry / Reflect | `Right Click` or `K` | Right Radial `Parry` | `LB` / `B` |
+| Chrono Dash | `Space` or `Shift` | Right Radial `Dash` | `A` |
+| Chrono Stasis | `Q` | Right Radial `Stasis` | `Y` |
+| Echo Rewind | `E` | Right Radial `Rewind` | `LT` |
+| Overdrive | `R` | Right Radial `Overdrive` | `RT` |
+| Interact (Shrine / Anvil) | `F` | Contextual `Interact` Tap Pill | `A` (near prop) |
+| Visual Timeline | `T` | Top HUD `⏳` Button | `View` / `Select` |
+| Forge / Codex | `Tab` / `C` | Top HUD `⚒` / `📖` Buttons | — |
+| Mute / Fullscreen / Pause | `M` / — / `Esc` | Top HUD `🔊` / `⛶` / `⏸` Buttons | `Start` |
 
 ---
 
@@ -77,7 +83,7 @@ npx wrangler dev
 # Strict TypeScript typecheck
 npm run typecheck
 
-# Run full Vitest suite (6 suites, 49 tests)
+# Run full Vitest suite (6 suites, 53 tests)
 npm test
 
 # Production build (outputs optimized chunks to ./dist)
@@ -94,11 +100,12 @@ npm run deploy
 
 ```text
 emberclock/
-├── index.html               # Entry shell, SEO metadata, Google Fonts, LCP preloads
+├── index.html               # Entry shell, SEO/PWA metadata, Google Fonts, LCP preloads
 ├── wrangler.jsonc           # Cloudflare Workers config (Static Assets, SQLite DO, Observability)
 ├── vite.config.ts           # Vite 6 production build & chunk splitting
 ├── public/
 │   ├── _headers             # Immutable cache & security headers for Workers Static Assets
+│   ├── manifest.webmanifest # PWA web app manifest for Add-to-Home-Screen
 │   └── assets/              # 14 web-optimized painterly WebP/PNG game assets
 ├── worker/
 │   └── index.ts             # Cloudflare Worker API & EmberclockStore SQLite Durable Object

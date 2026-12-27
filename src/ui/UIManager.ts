@@ -9,6 +9,7 @@ import type {
   GameSettings,
   RunSummary,
   SaveSlotData,
+  TouchControlsMode,
 } from '../types/game';
 import { CodexModal, type CodexStateSnapshot } from './CodexModal';
 import {
@@ -32,6 +33,7 @@ import {
 } from './OverlayModals';
 import { TimelineDrawer, type TimelineStateSnapshot } from './TimelineDrawer';
 import { TitleScreen } from './TitleScreen';
+import { TouchControls, type TouchActionId } from './TouchControls';
 
 export type ActiveOverlay =
   | 'none'
@@ -69,6 +71,10 @@ export interface UICallbacks {
   onRequestForgeState?: () => ForgeStateSnapshot;
   onRequestCodexState?: () => CodexStateSnapshot;
   onOverlayClosed?: (closedOverlay: ActiveOverlay) => void;
+  onTouchMove?: (x: number, y: number) => void;
+  onTouchAction?: (action: TouchActionId, pressed: boolean) => void;
+  onTouchReleaseAll?: () => void;
+  onToggleFullscreen?: () => void;
 }
 
 export class UIManager {
@@ -78,6 +84,7 @@ export class UIManager {
 
   private readonly titleScreen: TitleScreen;
   private readonly hud: HUD;
+  private readonly touchControls: TouchControls;
   private readonly dialogue: DialogueOverlay;
   private readonly timeline: TimelineDrawer;
   private readonly forge: ForgeModal;
@@ -121,6 +128,7 @@ export class UIManager {
       audioEngine.playSfx('ui_close', 0.55);
       this.pause.close();
       this.activeOverlay = 'none';
+      this.syncTouchVisibility();
       this.callbacks.onResumeGame();
     }
   };
@@ -155,7 +163,16 @@ export class UIManager {
       onOpenCodex: () => this.openCodexFromProvider(),
       onOpenPause: () => this.openPause(),
       onToggleMute: () => this.callbacks.onToggleMute(),
+      onToggleFullscreen: () => this.toggleFullscreen(),
     });
+
+    this.touchControls = new TouchControls({
+      onMove: (x, y) => this.callbacks.onTouchMove?.(x, y),
+      onAction: (action, pressed) => this.callbacks.onTouchAction?.(action, pressed),
+      onReleaseAll: () => this.callbacks.onTouchReleaseAll?.(),
+    });
+    this.touchControls.setMode(initialSettings.touchControlsMode ?? 'auto');
+    this.touchControls.setHaptics(initialSettings.hapticsEnabled ?? true);
 
     this.chapterBanner = new ChapterIntroBanner();
     this.dialogue = new DialogueOverlay();
@@ -228,6 +245,7 @@ export class UIManager {
         this.codex.close();
         this.victory.openEndingReplay(ending);
         this.activeOverlay = 'victory';
+        this.syncTouchVisibility();
       },
     });
 
@@ -242,6 +260,7 @@ export class UIManager {
       onResume: () => {
         this.pause.close();
         this.activeOverlay = 'none';
+        this.syncTouchVisibility();
         this.callbacks.onResumeGame();
       },
       onOpenSaveSlots: () => {
@@ -275,8 +294,11 @@ export class UIManager {
         this.restoreBaseOverlay('settings');
       },
       onSettingsChanged: (next) => {
+        this.touchControls.setMode(next.touchControlsMode ?? 'auto');
+        this.touchControls.setHaptics(next.hapticsEnabled ?? true);
         this.callbacks.onSettingsChanged(next);
       },
+      onToggleFullscreen: () => this.toggleFullscreen(),
     });
 
     this.saveSlots = new SaveSlotsModal({
@@ -305,6 +327,7 @@ export class UIManager {
     this.gameOver = new GameOverModal({
       onRetryChapter: () => {
         this.activeOverlay = 'none';
+        this.syncTouchVisibility();
         this.callbacks.onRetryChapter();
       },
       onOpenSaveSlots: () => this.openSaveSlots(false),
@@ -334,6 +357,7 @@ export class UIManager {
 
     // Mount all layers in deterministic z-order
     this.hud.mount(this.root);
+    this.touchControls.mount(this.root);
     this.chapterBanner.mount(this.root);
     this.titleScreen.mount(this.root);
     this.dialogue.mount(this.root);
@@ -349,7 +373,13 @@ export class UIManager {
     this.bossRush.mount(this.root);
     this.toasts.mount(this.root);
 
+    this.syncTouchVisibility();
     window.addEventListener('keydown', this.handleGlobalKeyDown);
+  }
+
+  private syncTouchVisibility(): void {
+    const show = this.activeOverlay === 'none' && !this.titleScreen.isVisible();
+    this.touchControls.setVisible(show);
   }
 
   private openTimelineFromProvider(): void {
@@ -393,6 +423,7 @@ export class UIManager {
 
   private restoreBaseOverlay(closed: ActiveOverlay): void {
     this.activeOverlay = this.titleScreen.isVisible() ? 'title' : 'none';
+    this.syncTouchVisibility();
     this.callbacks.onOverlayClosed?.(closed);
   }
 
@@ -419,6 +450,40 @@ export class UIManager {
     return this.activeOverlay !== 'none';
   }
 
+  public isTouchControlsVisible(): boolean {
+    return this.touchControls.isTouchVisible();
+  }
+
+  public setTouchControlsMode(mode: TouchControlsMode): void {
+    this.touchControls.setMode(mode);
+  }
+
+  public setHapticsEnabled(enabled: boolean): void {
+    this.touchControls.setHaptics(enabled);
+  }
+
+  public releaseTouchInputs(): void {
+    this.touchControls.releaseAll();
+  }
+
+  public toggleFullscreen(): void {
+    if (this.callbacks.onToggleFullscreen) {
+      this.callbacks.onToggleFullscreen();
+      return;
+    }
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.();
+      } else if (this.root.requestFullscreen) {
+        void this.root.requestFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // Gracefully ignore when browser disallows fullscreen (e.g. iOS Safari)
+    }
+  }
+
   public setMode(mode: GameMode): void {
     if (mode === 'title') {
       this.closeAllModals();
@@ -426,6 +491,7 @@ export class UIManager {
       this.chapterBanner.hide();
       this.titleScreen.show();
       this.activeOverlay = 'title';
+      this.syncTouchVisibility();
       return;
     }
 
@@ -434,6 +500,7 @@ export class UIManager {
       this.closeAllModals();
       this.hud.show();
       this.activeOverlay = 'none';
+      this.syncTouchVisibility();
       return;
     }
 
@@ -445,6 +512,7 @@ export class UIManager {
 
   public updateHud(snapshot: HudStateSnapshot): void {
     this.hud.update(snapshot);
+    this.touchControls.updateFromHud(snapshot);
   }
 
   public openDialogue(
@@ -459,10 +527,12 @@ export class UIManager {
       onChoiceSelected: callbacks.onChoiceSelected,
       onSceneComplete: (finishedScene, lastChoice) => {
         this.activeOverlay = this.titleScreen.isVisible() ? 'title' : 'none';
+        this.syncTouchVisibility();
         callbacks.onSceneComplete(finishedScene, lastChoice);
       },
     };
     this.activeOverlay = 'dialogue';
+    this.syncTouchVisibility();
     this.dialogue.open(scene, wrapped, context);
   }
 
@@ -470,6 +540,7 @@ export class UIManager {
     this.dialogue.close();
     if (this.activeOverlay === 'dialogue') {
       this.activeOverlay = this.titleScreen.isVisible() ? 'title' : 'none';
+      this.syncTouchVisibility();
     }
   }
 
@@ -477,12 +548,14 @@ export class UIManager {
     this.closeAllModals();
     this.timeline.open(state);
     this.activeOverlay = 'timeline';
+    this.syncTouchVisibility();
   }
 
   public openForge(state: ForgeStateSnapshot, tab: 'upgrades' | 'relics' = 'upgrades'): void {
     this.closeAllModals();
     this.forge.open(state, tab);
     this.activeOverlay = 'forge';
+    this.syncTouchVisibility();
   }
 
   public updateForgeState(state: ForgeStateSnapshot): void {
@@ -496,36 +569,42 @@ export class UIManager {
     this.closeAllModals();
     this.codex.open(state, tab);
     this.activeOverlay = 'codex';
+    this.syncTouchVisibility();
   }
 
   public openLeaderboard(mode: LeaderboardMode = 'campaign'): void {
     this.closeAllModals();
     this.leaderboard.open(mode);
     this.activeOverlay = 'leaderboard';
+    this.syncTouchVisibility();
   }
 
   public openPause(): void {
     this.closeAllModals();
     this.pause.open();
     this.activeOverlay = 'pause';
+    this.syncTouchVisibility();
   }
 
   public openSettings(currentSettings?: GameSettings): void {
     this.closeAllModals();
     this.settings.open(currentSettings);
     this.activeOverlay = 'settings';
+    this.syncTouchVisibility();
   }
 
   public openSaveSlots(allowSaving = this.inActiveRun): void {
     this.closeAllModals();
     this.saveSlots.open(allowSaving);
     this.activeOverlay = 'saves';
+    this.syncTouchVisibility();
   }
 
   public openBossRush(): void {
     this.closeAllModals();
     this.bossRush.open();
     this.activeOverlay = 'boss_rush';
+    this.syncTouchVisibility();
   }
 
   public showChapterIntro(chapterId: ChapterId, durationMs?: number): void {
@@ -536,12 +615,14 @@ export class UIManager {
     this.closeAllModals();
     this.victory.open(summary);
     this.activeOverlay = 'victory';
+    this.syncTouchVisibility();
   }
 
   public showGameOver(chapterTitle?: string): void {
     this.closeAllModals();
     this.gameOver.open(chapterTitle);
     this.activeOverlay = 'gameover';
+    this.syncTouchVisibility();
   }
 
   public showAchievementToast(achievementId: string): void {
@@ -571,12 +652,14 @@ export class UIManager {
     if (!this.titleScreen.isVisible()) {
       this.activeOverlay = 'none';
     }
+    this.syncTouchVisibility();
   }
 
   public dispose(): void {
     window.removeEventListener('keydown', this.handleGlobalKeyDown);
     this.titleScreen.dispose();
     this.hud.dispose();
+    this.touchControls.dispose();
     this.dialogue.dispose();
     this.timeline.dispose();
     this.forge.dispose();

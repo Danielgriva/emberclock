@@ -221,6 +221,42 @@ describe('saveManager (Node memory fallback, slots, settings, global profile)', 
     expect(profile.unlockedEndings).toEqual(['ending_weaver']);
     expect(profile.bestChapterRecords[1]?.bestGrade).toBe('S');
   });
+
+  it('persists and normalizes mobile touchControlsMode and hapticsEnabled with clean legacy defaults', () => {
+    // Fresh defaults
+    const defaults = saveManager.loadSettings();
+    expect(defaults.touchControlsMode).toBe('auto');
+    expect(defaults.hapticsEnabled).toBe(true);
+
+    // Valid mode transitions persist cleanly
+    for (const mode of ['on', 'off', 'auto'] as const) {
+      const saved = saveManager.saveSettings({ touchControlsMode: mode, hapticsEnabled: mode !== 'off' });
+      expect(saved.touchControlsMode).toBe(mode);
+      expect(saved.hapticsEnabled).toBe(mode !== 'off');
+      expect(saveManager.loadSettings().touchControlsMode).toBe(mode);
+      expect(saveManager.loadSettings().hapticsEnabled).toBe(mode !== 'off');
+    }
+
+    // Invalid touchControlsMode / non-boolean hapticsEnabled fall back cleanly
+    const normalized = saveManager.saveSettings({
+      touchControlsMode: 'invalid_mode' as unknown as 'auto',
+      hapticsEnabled: 'yes' as unknown as boolean,
+    });
+    expect(normalized.touchControlsMode).toBe('auto');
+    expect(normalized.hapticsEnabled).toBe(true);
+
+    // Legacy save payload omitting mobile fields hydrates with safe defaults
+    const legacySlot = saveManager.createFreshSaveSlot('slot_3', 'LegacyPlayer');
+    const strippedSettings = { ...legacySlot.settings };
+    delete strippedSettings.touchControlsMode;
+    delete strippedSettings.hapticsEnabled;
+    saveManager.saveSlot({ ...legacySlot, settings: strippedSettings }, 'slot_3');
+
+    const loaded = saveManager.loadSlot('slot_3');
+    expect(loaded).not.toBeNull();
+    expect(loaded!.settings.touchControlsMode).toBe('auto');
+    expect(loaded!.settings.hapticsEnabled).toBe(true);
+  });
 });
 
 describe('worker/index.ts HTTP API handlers', () => {

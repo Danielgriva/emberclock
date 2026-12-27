@@ -14,7 +14,7 @@ import {
   type EmberclockDebugSnapshot,
 } from './game/GameController';
 import { tileTextureCache } from './render';
-import type { BossId, ChapterId } from './types';
+import type { BossId, ChapterId, TouchControlsMode } from './types';
 
 export interface EmberclockGlobalHandle {
   readonly version: string;
@@ -26,6 +26,7 @@ export interface EmberclockGlobalHandle {
   readonly jumpToChapter: (chapterId: ChapterId) => void;
   readonly triggerChapterBoss: () => void;
   readonly grantResources: (shards: number, cores?: number) => void;
+  readonly setTouchControlsMode: (mode: TouchControlsMode) => void;
   readonly openModal: (
     modal: 'timeline' | 'forge' | 'codex' | 'leaderboard' | 'boss_rush' | 'settings',
   ) => void;
@@ -40,10 +41,11 @@ declare global {
 function registerFirstGestureAudioUnlock(): void {
   if (typeof window === 'undefined') return;
   const events: ReadonlyArray<keyof WindowEventMap> = [
+    'touchstart',
+    'touchend',
     'pointerdown',
     'click',
     'keydown',
-    'touchstart',
   ];
 
   let unlocked = false;
@@ -94,6 +96,8 @@ function bootstrap(): void {
     triggerChapterBoss: () => controller.debugTriggerChapterBoss(),
     grantResources: (shards: number, cores = 0) =>
       controller.debugGrantResources(shards, cores),
+    setTouchControlsMode: (mode: TouchControlsMode) =>
+      controller.setTouchControlsMode(mode),
     openModal: (
       modal: 'timeline' | 'forge' | 'codex' | 'leaderboard' | 'boss_rush' | 'settings',
     ) => controller.debugOpenModal(modal),

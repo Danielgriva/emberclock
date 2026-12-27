@@ -265,7 +265,7 @@ export class DialogueOverlay {
 
     const hasChoices = Boolean(line.choices && line.choices.length > 0);
     this.skipBtn.classList.toggle('is-hidden', hasChoices);
-    this.promptEl.textContent = 'Click or press [Space] to reveal';
+    this.promptEl.textContent = 'Tap or press [Space] to reveal';
 
     this.startTyping();
   }
@@ -323,9 +323,9 @@ export class DialogueOverlay {
 
     if (this.currentLine?.choices && this.currentLine.choices.length > 0) {
       this.renderChoices(this.currentLine.choices);
-      this.promptEl.textContent = 'Select a Temporal Choice (or press 1–3)';
+      this.promptEl.textContent = 'Tap a Temporal Choice (or press 1–3)';
     } else {
-      this.promptEl.textContent = 'Click or press [Space] to continue';
+      this.promptEl.textContent = 'Tap or press [Space] to continue';
     }
   }
 

@@ -18,6 +18,15 @@ export type InstantAction =
   | 'choice2'
   | 'choice3';
 
+export type TouchAction =
+  | 'attack'
+  | 'dash'
+  | 'parry'
+  | 'stasis'
+  | 'rewind'
+  | 'interact'
+  | 'overdrive';
+
 export type InputAction = BufferedAction | InstantAction;
 
 export interface CameraTransform {
@@ -32,10 +41,20 @@ export interface CameraTransform {
 export interface InputManagerOptions {
   bufferWindowMs?: number;
   gamepadDeadzone?: number;
+  touchDeadzone?: number;
+}
+
+interface TouchCapableMouseEvent extends MouseEvent {
+  sourceCapabilities?: {
+    firesTouchEvents?: boolean;
+  };
 }
 
 const DEFAULT_BUFFER_WINDOW_MS = 140;
 const DEFAULT_GAMEPAD_DEADZONE = 0.18;
+const DEFAULT_TOUCH_DEADZONE = 0.12;
+const TOUCH_AIM_MOVE_THRESHOLD = 0.15;
+const SYNTHETIC_MOUSE_GUARD_MS = 650;
 
 const PREVENT_DEFAULT_CODES = new Set<string>([
   'Space',
@@ -66,6 +85,17 @@ const KEY_TO_INSTANT_ACTION: Readonly<Record<string, InstantAction>> = {
   Digit2: 'choice2',
   Digit3: 'choice3',
 };
+
+function isBufferedAction(action: InputAction): action is BufferedAction {
+  return (
+    action === 'attack' ||
+    action === 'dash' ||
+    action === 'parry' ||
+    action === 'stasis' ||
+    action === 'rewind' ||
+    action === 'interact'
+  );
+}
 
 function nowTimestampMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
@@ -115,12 +145,13 @@ export function worldToScreen(worldPos: Vec2, camera: CameraTransform): Vec2 {
 }
 
 /**
- * Handles Keyboard, Mouse (screen -> world aiming), HTML5 Gamepad API polling,
- * and 140ms combat input buffering with zero stuck keys on window blur.
+ * Handles Keyboard, Mouse (screen -> world aiming), Virtual Touch Controls,
+ * HTML5 Gamepad API polling, and 140ms combat input buffering with zero stuck keys on window blur.
  */
 export class InputManager {
   private readonly bufferWindowMs: number;
   private readonly gamepadDeadzone: number;
+  private readonly touchDeadzone: number;
 
   private canvas: HTMLCanvasElement | null = null;
   private attached = false;
@@ -132,11 +163,20 @@ export class InputManager {
 
   private mouseScreenPos: Vec2 = { x: 0, y: 0 };
   private mouseMoved = false;
-  private lastAimSource: 'mouse' | 'gamepad' | 'move' = 'mouse';
+  private lastAimSource: 'mouse' | 'gamepad' | 'move' | 'touch' = 'mouse';
   private lastAimAngle = 0;
 
   private attackHoldStartMs: number | null = null;
   private currentNowMs = nowTimestampMs();
+
+  // Virtual touch tracking (multi-touch safe)
+  private touchMove: Vec2 = { x: 0, y: 0 };
+  private touchAim: Vec2 = { x: 0, y: 0 };
+  private touchAimActive = false;
+  private touchActive = false;
+  private lastTouchFacingAngle = 0;
+  private lastTouchEventMs = -Infinity;
+  private readonly activeTouchActions = new Set<InputAction>();
 
   // Gamepad tracking
   private gamepadMove: Vec2 = { x: 0, y: 0 };
@@ -159,6 +199,7 @@ export class InputManager {
   constructor(options: InputManagerOptions = {}) {
     this.bufferWindowMs = options.bufferWindowMs ?? DEFAULT_BUFFER_WINDOW_MS;
     this.gamepadDeadzone = options.gamepadDeadzone ?? DEFAULT_GAMEPAD_DEADZONE;
+    this.touchDeadzone = options.touchDeadzone ?? DEFAULT_TOUCH_DEADZONE;
 
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
@@ -243,6 +284,124 @@ export class InputManager {
   }
 
   /**
+   * True whenever virtual touch controls are the active input method.
+   * Flips false when explicit desktop keyboard or mouse input is received.
+   */
+  public isTouchActive(): boolean {
+    return this.touchActive;
+  }
+
+  /**
+   * Sets the analog (-1..1) virtual joystick movement vector.
+   * Normalizes if magnitude > 1 and filters small values inside `touchDeadzone`.
+   */
+  public setTouchMoveVector(x: number, y: number): void {
+    const sx = Number.isFinite(x) ? x : 0;
+    const sy = Number.isFinite(y) ? y : 0;
+    this.touchActive = true;
+    this.lastTouchEventMs = nowTimestampMs();
+
+    const mag = Math.hypot(sx, sy);
+    if (mag <= this.touchDeadzone) {
+      this.touchMove = { x: 0, y: 0 };
+      return;
+    }
+
+    if (mag > 1) {
+      this.touchMove = { x: sx / mag, y: sy / mag };
+    } else {
+      this.touchMove = { x: sx, y: sy };
+    }
+
+    const effectiveMag = Math.hypot(this.touchMove.x, this.touchMove.y);
+    if (effectiveMag > TOUCH_AIM_MOVE_THRESHOLD) {
+      this.lastTouchFacingAngle = angleOf(this.touchMove);
+      if (!this.touchAimActive) {
+        this.lastAimAngle = this.lastTouchFacingAngle;
+        this.lastAimSource = 'touch';
+      }
+    }
+  }
+
+  /**
+   * Sets an explicit directional touch aim vector (e.g. twin-stick or swipe aim).
+   */
+  public setTouchAimVector(x: number, y: number): void {
+    const sx = Number.isFinite(x) ? x : 0;
+    const sy = Number.isFinite(y) ? y : 0;
+    this.touchActive = true;
+    this.lastTouchEventMs = nowTimestampMs();
+
+    const mag = Math.hypot(sx, sy);
+    if (mag <= this.touchDeadzone) {
+      this.touchAim = { x: 0, y: 0 };
+      this.touchAimActive = false;
+      return;
+    }
+
+    this.touchAim = { x: sx / mag, y: sy / mag };
+    this.touchAimActive = true;
+    this.lastTouchFacingAngle = angleOf(this.touchAim);
+    this.lastAimAngle = this.lastTouchFacingAngle;
+    this.lastAimSource = 'touch';
+  }
+
+  /**
+   * Clears any active directional touch aim vector while preserving the last facing angle.
+   */
+  public clearTouchAim(): void {
+    this.touchAim = { x: 0, y: 0 };
+    this.touchAimActive = false;
+  }
+
+  /**
+   * Triggers or releases a virtual touch combat/interact action.
+   * On press (`pressed: true`), feeds the 140ms input buffer, sets `justPressed`, and marks held state.
+   */
+  public triggerTouchAction(
+    action: TouchAction,
+    pressed: boolean,
+    nowMs: number = nowTimestampMs(),
+  ): void {
+    this.currentNowMs = nowMs;
+    this.touchActive = true;
+    this.lastTouchEventMs = nowTimestampMs();
+
+    if (pressed) {
+      const wasHeld = this.activeTouchActions.has(action);
+      this.activeTouchActions.add(action);
+      if (!wasHeld) {
+        if (isBufferedAction(action)) {
+          this.recordBufferedAction(action, nowMs);
+        } else {
+          this.justPressed.add(action);
+        }
+        if (action === 'attack' && this.attackHoldStartMs === null) {
+          this.attackHoldStartMs = nowMs;
+        }
+      }
+    } else {
+      this.activeTouchActions.delete(action);
+      if (action === 'attack' && !this.isActionHeld('attack')) {
+        this.attackHoldStartMs = null;
+      }
+    }
+  }
+
+  /**
+   * Zeroes virtual touch move/aim vectors and releases all touch-held actions so inputs never stick.
+   */
+  public clearTouchInputs(): void {
+    this.touchMove = { x: 0, y: 0 };
+    this.touchAim = { x: 0, y: 0 };
+    this.touchAimActive = false;
+    this.activeTouchActions.clear();
+    if (!this.isActionHeld('attack')) {
+      this.attackHoldStartMs = null;
+    }
+  }
+
+  /**
    * Call once at the start of each simulation frame before reading movement/actions.
    * Polls HTML5 Gamepad API and prunes expired input buffers.
    */
@@ -260,7 +419,7 @@ export class InputManager {
   }
 
   /**
-   * Clears all held keys, mouse buttons, gamepad state, and action buffers.
+   * Clears all held keys, mouse buttons, touch inputs, gamepad state, and action buffers.
    * Automatically invoked on window blur / tab hidden to guarantee zero stuck keys.
    */
   public clearAllInputs(): void {
@@ -268,6 +427,7 @@ export class InputManager {
     this.mouseButtonsDown.clear();
     this.actionBuffer.clear();
     this.justPressed.clear();
+    this.clearTouchInputs();
     this.attackHoldStartMs = null;
     this.gamepadMove = { x: 0, y: 0 };
     this.gamepadAim = { x: 0, y: 0 };
@@ -277,7 +437,8 @@ export class InputManager {
   }
 
   /**
-   * Normalized 2D movement vector combining WASD, Arrow Keys, and Gamepad Left Stick / D-pad.
+   * Normalized 2D movement vector combining WASD, Arrow Keys, Virtual Touch Joystick,
+   * and Gamepad Left Stick / D-pad.
    */
   public getMoveVector(): Vec2 {
     let kx = 0;
@@ -295,6 +456,22 @@ export class InputManager {
         this.lastAimSource = 'move';
       }
       return norm;
+    }
+
+    const touchMag = Math.hypot(this.touchMove.x, this.touchMove.y);
+    if (touchMag > 0) {
+      const vec =
+        touchMag > 1
+          ? { x: this.touchMove.x / touchMag, y: this.touchMove.y / touchMag }
+          : { x: this.touchMove.x, y: this.touchMove.y };
+      if (touchMag > TOUCH_AIM_MOVE_THRESHOLD) {
+        this.lastTouchFacingAngle = angleOf(vec);
+        if (!this.touchAimActive) {
+          this.lastAimAngle = this.lastTouchFacingAngle;
+          this.lastAimSource = 'touch';
+        }
+      }
+      return vec;
     }
 
     const gpMag = Math.hypot(this.gamepadMove.x, this.gamepadMove.y);
@@ -324,9 +501,25 @@ export class InputManager {
   }
 
   /**
-   * Computes aim angle in radians from `playerWorldPos` using mouse cursor or gamepad right stick.
+   * Computes aim angle in radians from `playerWorldPos` using touch aim/facing (when touch is active),
+   * gamepad right stick, or desktop mouse cursor.
    */
   public getAimAngle(playerWorldPos: Vec2, camera: CameraTransform): number {
+    if (this.touchActive) {
+      if (this.touchAimActive) {
+        this.lastTouchFacingAngle = angleOf(this.touchAim);
+        this.lastAimAngle = this.lastTouchFacingAngle;
+        return this.lastTouchFacingAngle;
+      }
+      const touchMoveMag = Math.hypot(this.touchMove.x, this.touchMove.y);
+      if (touchMoveMag > TOUCH_AIM_MOVE_THRESHOLD) {
+        this.lastTouchFacingAngle = angleOf(this.touchMove);
+        this.lastAimAngle = this.lastTouchFacingAngle;
+        return this.lastTouchFacingAngle;
+      }
+      return this.lastTouchFacingAngle;
+    }
+
     if (this.lastAimSource === 'gamepad' && this.gamepadAimActive) {
       this.lastAimAngle = angleOf(this.gamepadAim);
       return this.lastAimAngle;
@@ -399,9 +592,10 @@ export class InputManager {
   }
 
   /**
-   * True while the action's keyboard key, mouse button, or gamepad button is held down.
+   * True while the action's keyboard key, mouse button, virtual touch button, or gamepad button is held down.
    */
   public isActionHeld(action: InputAction): boolean {
+    if (this.activeTouchActions.has(action)) return true;
     if (this.activeGamepadActions.has(action)) return true;
 
     switch (action) {
@@ -468,6 +662,7 @@ export class InputManager {
 
   public simulateKeyDown(code: string, nowMs: number = nowTimestampMs()): void {
     this.currentNowMs = nowMs;
+    this.touchActive = false;
     if (this.keysDown.has(code)) return;
     this.keysDown.add(code);
     this.triggerActionForKeyCode(code, nowMs);
@@ -483,11 +678,13 @@ export class InputManager {
   public simulatePointerMove(screenX: number, screenY: number): void {
     this.mouseScreenPos = { x: screenX, y: screenY };
     this.mouseMoved = true;
+    this.touchActive = false;
     this.lastAimSource = 'mouse';
   }
 
   public simulatePointerDown(button: number, nowMs: number = nowTimestampMs()): void {
     this.currentNowMs = nowMs;
+    this.touchActive = false;
     if (this.mouseButtonsDown.has(button)) return;
     this.mouseButtonsDown.add(button);
     if (button === 0) {
@@ -511,6 +708,20 @@ export class InputManager {
   // Internal DOM & Gamepad Handlers
   // =========================================================================
 
+  private isSyntheticTouchMouseEvent(e: MouseEvent): boolean {
+    const cap = (e as TouchCapableMouseEvent).sourceCapabilities;
+    if (cap?.firesTouchEvents) {
+      return true;
+    }
+    if (
+      this.touchActive &&
+      nowTimestampMs() - this.lastTouchEventMs < SYNTHETIC_MOUSE_GUARD_MS
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
     if (isEditableEventTarget(e.target)) {
       if (e.code === 'Escape') {
@@ -522,6 +733,8 @@ export class InputManager {
     if (PREVENT_DEFAULT_CODES.has(e.code)) {
       e.preventDefault();
     }
+
+    this.touchActive = false;
 
     if (e.repeat || this.keysDown.has(e.code)) {
       return;
@@ -541,6 +754,9 @@ export class InputManager {
   }
 
   private handleMouseMove(e: MouseEvent): void {
+    if (this.isSyntheticTouchMouseEvent(e)) {
+      return;
+    }
     if (this.canvas) {
       const rect = this.canvas.getBoundingClientRect();
       const scaleX = rect.width > 0 ? this.canvas.width / rect.width : 1;
@@ -553,11 +769,13 @@ export class InputManager {
       this.mouseScreenPos = { x: e.clientX, y: e.clientY };
     }
     this.mouseMoved = true;
+    this.touchActive = false;
     this.lastAimSource = 'mouse';
   }
 
   private handleMouseDown(e: MouseEvent): void {
     if (isEditableEventTarget(e.target)) return;
+    if (this.isSyntheticTouchMouseEvent(e)) return;
     if (e.button === 2) {
       e.preventDefault();
     }
@@ -566,6 +784,7 @@ export class InputManager {
   }
 
   private handleMouseUp(e: MouseEvent): void {
+    if (this.isSyntheticTouchMouseEvent(e)) return;
     this.simulatePointerUp(e.button);
   }
 

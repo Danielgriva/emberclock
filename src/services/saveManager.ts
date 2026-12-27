@@ -41,6 +41,8 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = {
   showDamageNumbers: true,
   showFps: false,
   highContrastTelegraphs: false,
+  touchControlsMode: 'auto',
+  hapticsEnabled: true,
 };
 
 export interface ChapterRecord {
@@ -193,6 +195,10 @@ function uniqueStrings(value: unknown): string[] {
   return out;
 }
 
+function isTouchControlsMode(value: unknown): value is NonNullable<GameSettings['touchControlsMode']> {
+  return value === 'auto' || value === 'on' || value === 'off';
+}
+
 function normalizeSettings(raw: unknown): GameSettings {
   const obj = isPlainObject(raw) ? raw : {};
   return {
@@ -215,6 +221,13 @@ function normalizeSettings(raw: unknown): GameSettings {
       typeof obj.highContrastTelegraphs === 'boolean'
         ? obj.highContrastTelegraphs
         : DEFAULT_GAME_SETTINGS.highContrastTelegraphs,
+    touchControlsMode: isTouchControlsMode(obj.touchControlsMode)
+      ? obj.touchControlsMode
+      : (DEFAULT_GAME_SETTINGS.touchControlsMode ?? 'auto'),
+    hapticsEnabled:
+      typeof obj.hapticsEnabled === 'boolean'
+        ? obj.hapticsEnabled
+        : (DEFAULT_GAME_SETTINGS.hapticsEnabled ?? true),
   };
 }
 
