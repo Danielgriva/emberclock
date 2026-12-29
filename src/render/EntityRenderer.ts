@@ -5,6 +5,7 @@
  */
 
 import type {
+  ChronoPath,
   EchoClone,
   EnemyState,
   PlayerState,
@@ -15,7 +16,18 @@ import { drawGearShape } from './TileTextures';
 
 export interface EntityRenderOptions {
   highContrastTelegraphs?: boolean;
+  storedStasisDamage?: number;
+  chronoPath?: ChronoPath;
+  riposteReady?: boolean;
+  tempoStacks?: number;
+  aegisActive?: boolean;
 }
+
+const PATH_PALETTES: Readonly<Record<ChronoPath, { trim: string; lining: string; gem: string }>> = {
+  preserver: { trim: '#F2C04B', lining: 'rgba(242, 192, 75, 0.45)', gem: '#F7D26A' },
+  breaker: { trim: '#E04F2E', lining: 'rgba(224, 79, 46, 0.52)', gem: '#FF7844' },
+  weaver: { trim: '#48D1BE', lining: 'rgba(72, 209, 190, 0.48)', gem: '#7CECD9' },
+};
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -41,6 +53,7 @@ export class EntityRenderer {
     ctx: CanvasRenderingContext2D,
     player: PlayerState,
     timeSec: number,
+    options?: EntityRenderOptions,
   ): void {
     if (!player.alive) {
       return;
@@ -114,8 +127,64 @@ export class EntityRenderer {
       ctx.restore();
     }
 
-    // 3. Velocity-trailing obsidian cloak with hammered brass trim (world-aligned trail!)
-    this.drawPlayerCloak(ctx, player, aim, timeSec, isHitFlash);
+    const pathPalette = options?.chronoPath ? PATH_PALETTES[options.chronoPath] : null;
+    const hasAegis =
+      player.equippedRelics.includes('verdigris_aegis') && options?.aegisActive !== false;
+    const hasCinderEdge = player.equippedRelics.includes('cinder_edge');
+    const hasMetronome = player.equippedRelics.includes('pendulum_metronome');
+    const riposteReady = Boolean(options?.riposteReady || (player.riposteTimer ?? 0) > 0);
+
+    // 2b. Verdigris Aegis hexagonal oxidized-copper patina barrier ring
+    if (hasAegis) {
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(timeSec * 0.9);
+      ctx.strokeStyle = 'rgba(72, 209, 190, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      const ar = radius + 10;
+      for (let i = 0; i < 6; i += 1) {
+        const a = (i / 6) * Math.PI * 2;
+        if (i === 0) ctx.moveTo(Math.cos(a) * ar, Math.sin(a) * ar);
+        else ctx.lineTo(Math.cos(a) * ar, Math.sin(a) * ar);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2c. Pendulum Metronome orbiting brass/gold tempo pips
+    if (hasMetronome) {
+      const pips = Math.max(1, Math.min(4, Math.round(options?.tempoStacks ?? 2)));
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      for (let i = 0; i < pips; i += 1) {
+        const a = timeSec * 3.2 + (i / pips) * Math.PI * 2;
+        const px = Math.cos(a) * (radius + 13);
+        const py = Math.sin(a) * (radius + 13);
+        ctx.fillStyle = pips >= 3 ? '#FFF4C8' : '#E3B04B';
+        ctx.beginPath();
+        ctx.arc(px, py, pips >= 3 ? 2.8 : 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 2d. Parry Counter-Riposte radiant solar-gold aura ring
+    if (riposteReady) {
+      const rp = 0.72 + 0.28 * Math.sin(timeSec * 18);
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.strokeStyle = `rgba(255, 224, 118, ${rp.toFixed(2)})`;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Velocity-trailing obsidian cloak with hammered brass/Path trim (world-aligned trail!)
+    this.drawPlayerCloak(ctx, player, aim, timeSec, isHitFlash, pathPalette);
 
     // 4. Articulated torso, pauldrons, astrolabe gauntlet, broadsword & hood
     ctx.save();
@@ -129,10 +198,10 @@ export class EntityRenderer {
     // Off-hand (left side, -Y in facing space): Glowing Astrolabe Gauntlet
     const gauntletX = 6 + (isParrying ? 7 : 0);
     const gauntletY = -radius * 0.68 - breath * 0.4;
-    this.drawAstrolabeGauntlet(ctx, gauntletX, gauntletY, player, timeSec, isHitFlash);
+    this.drawAstrolabeGauntlet(ctx, gauntletX, gauntletY, player, timeSec, isHitFlash, pathPalette);
 
     // Main-hand (right side, +Y in facing space): Ember-forged Broadsword
-    this.drawEmberBroadsword(ctx, player, timeSec, isHitFlash);
+    this.drawEmberBroadsword(ctx, player, timeSec, isHitFlash, hasCinderEdge, riposteReady);
 
     // Armored torso & hammered bronze pauldrons
     ctx.fillStyle = isHitFlash ? '#FFF7E6' : '#26211E';
@@ -202,14 +271,25 @@ export class EntityRenderer {
       this.drawParryShieldArc(ctx, radius, player.parryWindowTimer, timeSec);
     }
 
-    // 6. Heavy Charge Ember Ring indicator
-    if (player.heavyChargeTimer > 0.12) {
-      const chargeRatio = clamp(player.heavyChargeTimer / 0.85, 0, 1);
-      ctx.strokeStyle = `rgba(242, 122, 42, ${(0.45 + chargeRatio * 0.5).toFixed(2)})`;
-      ctx.lineWidth = 2.5 + chargeRatio * 2;
+    // 6. Heavy Charge Crucible Cleave Ring indicator (0.45s full-charge snap)
+    if (player.heavyChargeTimer > 0.08) {
+      const chargeRatio = clamp(player.heavyChargeTimer / 0.45, 0, 1);
+      const isFull = player.heavyChargeTimer >= 0.45;
+      ctx.strokeStyle = isFull
+        ? '#FFF4C8'
+        : `rgba(242, 122, 42, ${(0.45 + chargeRatio * 0.5).toFixed(2)})`;
+      ctx.lineWidth = isFull ? 4.2 : 2.5 + chargeRatio * 1.8;
       ctx.beginPath();
       ctx.arc(0, 0, radius + 8 + (1 - chargeRatio) * 10, -Math.PI * 0.65, Math.PI * 0.65);
       ctx.stroke();
+
+      if (isFull) {
+        const starR = 5.5 + Math.sin(timeSec * 24) * 1.5;
+        ctx.fillStyle = '#FFF9E2';
+        ctx.beginPath();
+        ctx.arc(radius + 8, 0, starR, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     ctx.restore();
@@ -222,6 +302,7 @@ export class EntityRenderer {
     aim: number,
     timeSec: number,
     isHitFlash: boolean,
+    pathPalette: { trim: string; lining: string; gem: string } | null = null,
   ): void {
     const { pos, vel, radius } = player;
     const speed = vecLength(vel);
@@ -276,8 +357,8 @@ export class EntityRenderer {
     ctx.fillStyle = isHitFlash ? '#FFF7E6' : '#181412';
     ctx.fill();
 
-    // Hammered brass trim along cloak hem
-    ctx.strokeStyle = isHitFlash ? '#FFFFFF' : '#C89236';
+    // Hammered brass / Chrono Path trim along cloak hem
+    ctx.strokeStyle = isHitFlash ? '#FFFFFF' : (pathPalette?.trim ?? '#C89236');
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(t1x, t1y);
@@ -285,10 +366,10 @@ export class EntityRenderer {
     ctx.lineTo(t2x, t2y);
     ctx.stroke();
 
-    // Subtle ember lining shimmer inside cloak tail
+    // Subtle ember / Chrono Path lining shimmer inside cloak tail
     if (!isHitFlash) {
-      ctx.strokeStyle = 'rgba(224, 79, 46, 0.35)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = pathPalette?.lining ?? 'rgba(224, 79, 46, 0.35)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(pos.x, pos.y);
       ctx.lineTo(notchX, notchY);
@@ -304,6 +385,7 @@ export class EntityRenderer {
     player: PlayerState,
     timeSec: number,
     isHitFlash: boolean,
+    pathPalette: { trim: string; lining: string; gem: string } | null = null,
   ): void {
     const chronoRatio = player.maxChrono > 0 ? clamp(player.chrono / player.maxChrono, 0, 1) : 0;
     ctx.save();
@@ -329,8 +411,8 @@ export class EntityRenderer {
       ctx.stroke();
       ctx.restore();
 
-      // Glowing chrono core gem (verdigris-gold shift when overdrive active)
-      ctx.fillStyle = player.overdriveActive ? '#FFF1B8' : '#4AD4BE';
+      // Glowing chrono core gem (Path-tinted or bright gold when overdrive active)
+      ctx.fillStyle = player.overdriveActive ? '#FFF1B8' : (pathPalette?.gem ?? '#4AD4BE');
       ctx.beginPath();
       ctx.arc(0, 0, 2.4 + chronoRatio * 0.9, 0, Math.PI * 2);
       ctx.fill();
@@ -344,6 +426,8 @@ export class EntityRenderer {
     player: PlayerState,
     timeSec: number,
     isHitFlash: boolean,
+    hasCinderEdge = false,
+    riposteReady = false,
   ): void {
     const { radius, attackTimer, attackComboStep, heavyChargeTimer } = player;
 
@@ -368,8 +452,8 @@ export class EntityRenderer {
       }
       handDist = radius * 0.86;
     } else if (heavyChargeTimer > 0.05) {
-      // Pull blade back while charging heavy strike
-      const c = clamp(heavyChargeTimer / 0.85, 0, 1);
+      // Pull blade back while charging Crucible Cleave (0.45s threshold)
+      const c = clamp(heavyChargeTimer / 0.45, 0, 1);
       swordAngle = 0.62 + c * 1.35;
       handDist = radius * (0.72 - c * 0.14);
     }
@@ -401,14 +485,39 @@ export class EntityRenderer {
     } else {
       const bladeGrad = ctx.createLinearGradient(0, 0, bladeLength, 0);
       bladeGrad.addColorStop(0, '#594A40');
-      bladeGrad.addColorStop(0.55, '#9E8570');
-      bladeGrad.addColorStop(1, '#F7D28B');
+      bladeGrad.addColorStop(0.55, hasCinderEdge ? '#D46E36' : '#9E8570');
+      bladeGrad.addColorStop(1, riposteReady ? '#FFF7D0' : '#F7D28B');
       ctx.fillStyle = bladeGrad;
       ctx.fill();
 
-      ctx.strokeStyle = '#2B201A';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = hasCinderEdge ? '#FF7A2E' : '#2B201A';
+      ctx.lineWidth = hasCinderEdge ? 1.8 : 1;
       ctx.stroke();
+
+      // Cinder-Whet Edge flickering flame sparks along the blade
+      if (hasCinderEdge) {
+        for (let s = 0; s < 2; s += 1) {
+          const sx = 10 + ((timeSec * 38 + s * 16) % Math.max(12, bladeLength - 12));
+          const sy = Math.sin(timeSec * 14 + s * 3) * 4.5;
+          ctx.fillStyle = s === 0 ? '#FFE28A' : '#F26430';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Parry Riposte twin crossing golden star-glint at blade tip
+      if (riposteReady) {
+        const tx = bladeLength + 1;
+        ctx.strokeStyle = '#FFF6C4';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(tx - 6, 0);
+        ctx.lineTo(tx + 6, 0);
+        ctx.moveTo(tx, -6);
+        ctx.lineTo(tx, 6);
+        ctx.stroke();
+      }
 
       // Incandescent ember fuller channel down blade center
       const heat =
@@ -710,37 +819,47 @@ export class EntityRenderer {
       ctx.scale(1.18, 0.86);
     }
 
-    switch (enemy.kind) {
-      case 'cinder_automaton':
-        this.drawCinderAutomaton(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'gear_hound':
-        this.drawGearHound(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'aqueduct_lancer':
-        this.drawAqueductLancer(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'chronomancer_acolyte':
-        this.drawChronomancerAcolyte(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'pendulum_drone':
-        this.drawPendulumDrone(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'shielded_sentinel':
-        this.drawShieldedSentinel(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'ember_mortar':
-        this.drawEmberMortar(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'rift_stalker':
-        this.drawRiftStalker(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'eclipse_turret':
-        this.drawEclipseTurret(ctx, enemy, timeSec, isHitFlash);
-        break;
-      case 'gilded_templar':
-        this.drawGildedTemplar(ctx, enemy, timeSec, isHitFlash);
-        break;
+    // Solis Phase 2 Mirror Clone iconic fractured-gold silhouette
+    const isMirrorClone =
+      Boolean(enemy.isMirrorClone) ||
+      enemy.id.includes('solis_clone') ||
+      enemy.name.toLowerCase().includes('mirror');
+
+    if (isMirrorClone) {
+      this.drawSolisMirrorCloneEnemy(ctx, enemy, timeSec, isHitFlash);
+    } else {
+      switch (enemy.kind) {
+        case 'cinder_automaton':
+          this.drawCinderAutomaton(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'gear_hound':
+          this.drawGearHound(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'aqueduct_lancer':
+          this.drawAqueductLancer(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'chronomancer_acolyte':
+          this.drawChronomancerAcolyte(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'pendulum_drone':
+          this.drawPendulumDrone(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'shielded_sentinel':
+          this.drawShieldedSentinel(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'ember_mortar':
+          this.drawEmberMortar(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'rift_stalker':
+          this.drawRiftStalker(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'eclipse_turret':
+          this.drawEclipseTurret(ctx, enemy, timeSec, isHitFlash);
+          break;
+        case 'gilded_templar':
+          this.drawGildedTemplar(ctx, enemy, timeSec, isHitFlash);
+          break;
+      }
     }
 
     // Subtle red-gold rim flash during windup peak
@@ -781,9 +900,17 @@ export class EntityRenderer {
       }
     }
 
-    // 7. Chrono Stasis amber hexagonal crystal encasement + pulsing kinetic damage meter
+    // 7. Chrono Stasis amber hexagonal crystal encasement + true kinetic damage counter
     if (isFrozen) {
-      this.drawStasisCrystalEncasement(ctx, pos.x, pos.y, radius, enemy.stasisFactor, timeSec);
+      this.drawStasisCrystalEncasement(
+        ctx,
+        pos.x,
+        pos.y,
+        radius,
+        enemy.stasisFactor,
+        timeSec,
+        options?.storedStasisDamage ?? 0,
+      );
     }
 
     // 8. World-space HP & Shield bar above damaged/shielded enemies
@@ -794,53 +921,90 @@ export class EntityRenderer {
     ctx.restore();
   }
 
+  private drawSolisMirrorCloneEnemy(
+    ctx: CanvasRenderingContext2D,
+    enemy: EnemyState,
+    timeSec: number,
+    flash: boolean,
+  ): void {
+    const r = enemy.radius;
+    const shimmer = 0.62 + 0.22 * Math.sin(timeSec * 12);
+    ctx.save();
+    ctx.globalAlpha *= flash ? 1 : shimmer;
+
+    // Fractured golden sundial halo behind clone
+    ctx.strokeStyle = flash ? '#FFFFFF' : '#F7D26A';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Translucent gilded silhouette
+    ctx.fillStyle = flash ? '#FFFFFF' : 'rgba(242, 184, 48, 0.55)';
+    ctx.strokeStyle = '#FFF3C4';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(r + 6, 0);
+    ctx.lineTo(-r * 0.6, -r * 0.85);
+    ctx.lineTo(-r * 0.25, 0);
+    ctx.lineTo(-r * 0.6, r * 0.85);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner white-gold hourglass core
+    ctx.fillStyle = '#FFF9E2';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   private drawEnemyWindupTelegraph(
     ctx: CanvasRenderingContext2D,
     enemy: EnemyState,
     timeSec: number,
     highContrast: boolean,
   ): void {
+    // P1 #7: LightingOverlay renders authoritative attack geometry (lines/circles/cones).
+    // Keep a crisp, non-contradictory foot threat halo + overhead `!` glint right before strike!
     const progress = clamp(enemy.telegraphProgress, 0, 1);
-    const dir =
-      enemy.telegraphDir.x !== 0 || enemy.telegraphDir.y !== 0
-        ? facingAngle(enemy.telegraphDir)
-        : facingAngle(enemy.facing);
-    const pulse = 0.75 + 0.25 * Math.sin(timeSec * 32);
+    const pulse = 0.72 + 0.28 * Math.sin(timeSec * 30);
 
     ctx.save();
     ctx.translate(enemy.pos.x, enemy.pos.y);
-    ctx.rotate(dir);
 
-    // Directional danger wedge ahead of enemy
-    const reach = enemy.radius + 38 + progress * 16;
-    ctx.fillStyle = highContrast
-      ? `rgba(255, 72, 32, ${(0.22 + progress * 0.28).toFixed(2)})`
-      : `rgba(224, 79, 46, ${(0.14 + progress * 0.22).toFixed(2)})`;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, reach, -0.42, 0.42);
-    ctx.closePath();
-    ctx.fill();
-
-    // Crisp gold-vermilion perimeter rim
+    // Tight pulsing threat ring at enemy base
     ctx.strokeStyle = highContrast
-      ? `rgba(255, 224, 102, ${(0.85 * pulse).toFixed(2)})`
-      : `rgba(242, 162, 54, ${(0.75 * pulse).toFixed(2)})`;
-    ctx.lineWidth = highContrast ? 2.5 : 1.6;
+      ? `rgba(255, 76, 32, ${(0.95 * pulse).toFixed(2)})`
+      : `rgba(242, 162, 54, ${(0.78 * pulse).toFixed(2)})`;
+    ctx.lineWidth = highContrast ? 3.2 : 2.1;
     ctx.beginPath();
-    ctx.arc(0, 0, reach, -0.42, 0.42);
+    ctx.arc(0, 0, enemy.radius + 4 + progress * 4, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Exclamation glint right before strike lands
-    if (progress > 0.65) {
-      ctx.rotate(-dir);
+    // Crisp overhead `!` impact flash badge right before strike lands
+    if (progress > 0.58) {
+      const gy = -enemy.radius - 18;
       ctx.fillStyle = '#FFF1B8';
-      ctx.strokeStyle = '#E04F2E';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = highContrast ? '#FF3B20' : '#E04F2E';
+      ctx.lineWidth = highContrast ? 2.4 : 1.8;
       ctx.beginPath();
-      ctx.arc(0, -enemy.radius - 16, 4.5, 0, Math.PI * 2);
+      ctx.moveTo(0, gy - 8);
+      ctx.lineTo(7, gy);
+      ctx.lineTo(0, gy + 8);
+      ctx.lineTo(-7, gy);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
+
+      ctx.fillStyle = '#1A110C';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', 0, gy + 0.5);
     }
 
     ctx.restore();
@@ -1465,15 +1629,17 @@ export class EntityRenderer {
     radius: number,
     stasisFactor: number,
     timeSec: number,
+    storedDamage = 0,
   ): void {
     const r = radius + 9;
     const pulse = 0.65 + 0.35 * Math.sin(timeSec * 8);
     const kineticIntensity = clamp(1 - stasisFactor, 0.25, 1);
+    const chargeRatio = storedDamage > 0 ? clamp(storedDamage / 120, 0.15, 1) : 0;
 
     ctx.save();
     ctx.translate(x, y);
 
-    // Translucent faceted amber hexagonal crystal prism
+    // Translucent faceted amber -> incandescent white-gold hexagonal crystal prism
     ctx.beginPath();
     for (let i = 0; i < 6; i += 1) {
       const ang = (i / 6) * Math.PI * 2 - Math.PI / 2;
@@ -1484,10 +1650,15 @@ export class EntityRenderer {
     }
     ctx.closePath();
 
-    ctx.fillStyle = `rgba(242, 184, 48, ${(0.24 * kineticIntensity).toFixed(2)})`;
+    const fillR = Math.round(242 + 13 * chargeRatio);
+    const fillG = Math.round(184 + 58 * chargeRatio);
+    const fillB = Math.round(48 + 148 * chargeRatio);
+    ctx.fillStyle = `rgba(${fillR}, ${fillG}, ${fillB}, ${(0.24 * kineticIntensity + chargeRatio * 0.18).toFixed(2)})`;
     ctx.fill();
-    ctx.strokeStyle = `rgba(255, 224, 128, ${(0.88 * pulse).toFixed(2)})`;
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = chargeRatio > 0.6
+      ? `rgba(255, 248, 212, ${(0.95 * pulse).toFixed(2)})`
+      : `rgba(255, 224, 128, ${(0.88 * pulse).toFixed(2)})`;
+    ctx.lineWidth = 2.2 + chargeRatio * 1.2;
     ctx.stroke();
 
     // Inner crystalline facet lines
@@ -1501,12 +1672,56 @@ export class EntityRenderer {
     ctx.lineTo(-r * 0.35, 0);
     ctx.stroke();
 
-    // Pulsing kinetic stored-damage ring around crystal base
-    ctx.strokeStyle = `rgba(224, 96, 46, ${(0.75 * pulse).toFixed(2)})`;
-    ctx.lineWidth = 2.6;
+    // Progressive incandescent fracture cracks as stored kinetic damage climbs!
+    const crackCount =
+      storedDamage >= 120
+        ? 6
+        : storedDamage >= 75
+          ? 5
+          : storedDamage >= 40
+            ? 4
+            : storedDamage >= 15
+              ? 2
+              : 0;
+    if (crackCount > 0) {
+      ctx.strokeStyle = storedDamage >= 75 ? '#FFF9DC' : '#FFD464';
+      ctx.lineWidth = 1.6;
+      for (let c = 0; c < crackCount; c += 1) {
+        const a = (c / 6) * Math.PI * 2 + 0.3;
+        const midR = r * 0.48;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a + 0.16) * midR, Math.sin(a + 0.16) * midR);
+        ctx.lineTo(Math.cos(a) * r * 0.94, Math.sin(a) * r * 0.94);
+        ctx.stroke();
+      }
+    }
+
+    // Pulsing kinetic stored-damage arc around crystal base
+    const arcProgress = chargeRatio > 0 ? chargeRatio : kineticIntensity;
+    ctx.strokeStyle = chargeRatio > 0.5
+      ? `rgba(255, 216, 98, ${(0.9 * pulse).toFixed(2)})`
+      : `rgba(224, 96, 46, ${(0.75 * pulse).toFixed(2)})`;
+    ctx.lineWidth = 2.6 + chargeRatio;
     ctx.beginPath();
-    ctx.arc(0, 0, r + 4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * kineticIntensity);
+    ctx.arc(0, 0, r + 4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * arcProgress);
     ctx.stroke();
+
+    // True Kinetic Counter Badge ("STORED: N")
+    if (storedDamage >= 1) {
+      const label = `STORED: ${Math.round(storedDamage)}`;
+      const by = r + 15;
+      ctx.fillStyle = 'rgba(18, 12, 9, 0.86)';
+      ctx.strokeStyle = '#F2C04B';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-38, by - 8, 76, 16);
+      ctx.strokeRect(-38, by - 8, 76, 16);
+      ctx.fillStyle = '#FFF4C8';
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, by);
+    }
 
     ctx.restore();
   }

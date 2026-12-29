@@ -813,12 +813,19 @@ export class TileTextureCache {
 
     // Subtle animated biome floor accent
     if (chapterId === 1) {
-      // Soft pulsing ember glow along main foundry grates
+      // Soft pulsing ember glow along main foundry grates + rising diagonal heat-shimmer bands
       const pulse = 0.05 + 0.03 * Math.sin(timeSec * 2.1);
       ctx.fillStyle = `rgba(224, 79, 46, ${pulse.toFixed(3)})`;
       ctx.fillRect(0, worldHeight * 0.5 - 12, worldWidth, 24);
+
+      ctx.fillStyle = 'rgba(242, 128, 52, 0.045)';
+      for (let b = 0; b < 3; b += 1) {
+        const bandY = worldHeight - (((timeSec * 28 + b * (worldHeight / 3)) % (worldHeight + 120)) - 60);
+        const wave = Math.sin(timeSec * 2.4 + b * 2.1) * 14;
+        ctx.fillRect(0, bandY + wave, worldWidth, 22);
+      }
     } else if (chapterId === 2) {
-      // Gentle water-light caustics drifting horizontally
+      // Gentle water-light caustics drifting horizontally + suspended frozen water droplets
       const shimmerShift = (timeSec * 24) % 256;
       ctx.strokeStyle = 'rgba(120, 224, 206, 0.09)';
       ctx.lineWidth = 2;
@@ -833,8 +840,52 @@ export class TileTextureCache {
           ctx.fillRect(x, y - 5, 42, 3);
         }
       }
+      // 12 deterministic suspended frozen water droplet pearls bobbing gently
+      for (let i = 0; i < 12; i += 1) {
+        const dx = ((i * 197 + 120) % Math.max(200, worldWidth - 160)) + 80;
+        const dy = ((i * 149 + 96) % Math.max(200, worldHeight - 160)) + 80;
+        const bob = Math.sin(timeSec * 2.2 + i * 1.1) * 2.2;
+        ctx.fillStyle = 'rgba(155, 245, 230, 0.28)';
+        ctx.beginPath();
+        ctx.arc(dx, dy + bob, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(216, 255, 246, 0.85)';
+        ctx.beginPath();
+        ctx.arc(dx - 0.8, dy + bob - 0.8, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (chapterId === 3) {
+      // Chapter 3 Obsidian Spire: monumental 12-second sweeping clock-hand shadow + slow minute hand
+      const cx = worldWidth * 0.5;
+      const cy = worldHeight * 0.5;
+      const reach = Math.hypot(worldWidth, worldHeight) * 0.58;
+      const handAngle = (timeSec / 12) * Math.PI * 2 - Math.PI * 0.5;
+      const minuteAngle = (timeSec / 720) * Math.PI * 2 - Math.PI * 0.5;
+
+      // Subtle slow minute shadow
+      ctx.strokeStyle = 'rgba(6, 5, 4, 0.18)';
+      ctx.lineWidth = 26;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(minuteAngle) * reach * 0.72, cy + Math.sin(minuteAngle) * reach * 0.72);
+      ctx.stroke();
+
+      // Monumental sweeping 12-second shadow band with golden rim edge
+      ctx.strokeStyle = 'rgba(6, 5, 4, 0.34)';
+      ctx.lineWidth = 46;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(handAngle) * reach, cy + Math.sin(handAngle) * reach);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(242, 192, 75, 0.18)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(handAngle) * reach, cy + Math.sin(handAngle) * reach);
+      ctx.stroke();
     } else if (chapterId === 4) {
-      // Monumental celestial meridian arcs inlaid into Observatory floor
+      // Monumental celestial meridian arcs + diagonal drifting Eclipse Corona light shafts
       const cx = worldWidth * 0.5;
       const cy = worldHeight * 0.5;
       ctx.strokeStyle = 'rgba(218, 174, 96, 0.16)';
@@ -845,6 +896,22 @@ export class TileTextureCache {
       ctx.beginPath();
       ctx.arc(cx, cy, 210, 0, Math.PI * 2);
       ctx.stroke();
+
+      // 3 slow-drifting diagonal Eclipse Corona light shafts (~28 deg)
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(0.49);
+      for (let s = -1; s <= 1; s += 1) {
+        const offset = s * 280 + Math.sin(timeSec * 0.35 + s * 1.7) * 55;
+        const shaftGrad = ctx.createLinearGradient(offset - 65, 0, offset + 65, 0);
+        shaftGrad.addColorStop(0, 'rgba(242, 184, 48, 0)');
+        shaftGrad.addColorStop(0.45, 'rgba(242, 184, 48, 0.075)');
+        shaftGrad.addColorStop(0.58, 'rgba(224, 79, 46, 0.055)');
+        shaftGrad.addColorStop(1, 'rgba(242, 184, 48, 0)');
+        ctx.fillStyle = shaftGrad;
+        ctx.fillRect(offset - 65, -worldHeight, 130, worldHeight * 2);
+      }
+      ctx.restore();
     }
 
     // Boss arena inlaid floor boundary frame
@@ -885,28 +952,37 @@ export class TileTextureCache {
     worldWidth: number,
     worldHeight: number,
     timeSec: number,
+    bossPhase: 1 | 2 | 3 = 1,
   ): void {
     const theme = BIOME_THEMES[chapterId];
     ctx.save();
 
     if (chapterId === 5) {
-      // Colossal recessed golden sundial floor with rotating clockwork beneath obsidian glass
+      // Colossal recessed golden sundial floor with rotating clockwork accelerating per Solis boss phase!
       const cx = worldWidth * 0.56;
       const cy = worldHeight * 0.5;
+      const phaseSpeed = bossPhase === 3 ? 4.0 : bossPhase === 2 ? 2.1 : 1.0;
+      const shudder =
+        bossPhase >= 2
+          ? Math.sin(timeSec * (bossPhase === 3 ? 42 : 24)) * (bossPhase === 3 ? 0.045 : 0.018)
+          : 0;
 
       // Sub-glass counter-rotating brass gear train
-      ctx.fillStyle = 'rgba(136, 98, 32, 0.22)';
-      ctx.strokeStyle = 'rgba(242, 192, 75, 0.34)';
+      ctx.fillStyle = bossPhase === 3 ? 'rgba(176, 86, 28, 0.28)' : 'rgba(136, 98, 32, 0.22)';
+      ctx.strokeStyle = bossPhase === 3 ? 'rgba(255, 168, 72, 0.45)' : 'rgba(242, 192, 75, 0.34)';
       ctx.lineWidth = 2;
-      drawGearShape(ctx, cx, cy, 290, 264, 24, timeSec * 0.14, 12, 54);
-      drawGearShape(ctx, cx - 350, cy - 170, 148, 130, 16, -timeSec * 0.28, 6, 30);
-      drawGearShape(ctx, cx - 350, cy + 170, 148, 130, 16, -timeSec * 0.28, 6, 30);
-      drawGearShape(ctx, cx + 310, cy - 210, 124, 108, 14, -timeSec * 0.32, 6, 26);
-      drawGearShape(ctx, cx + 310, cy + 210, 124, 108, 14, -timeSec * 0.32, 6, 26);
+      drawGearShape(ctx, cx, cy, 290, 264, 24, timeSec * 0.14 * phaseSpeed + shudder, 12, 54);
+      drawGearShape(ctx, cx - 350, cy - 170, 148, 130, 16, -timeSec * 0.28 * phaseSpeed, 6, 30);
+      drawGearShape(ctx, cx - 350, cy + 170, 148, 130, 16, -timeSec * 0.28 * phaseSpeed, 6, 30);
+      drawGearShape(ctx, cx + 310, cy - 210, 124, 108, 14, -timeSec * 0.32 * phaseSpeed, 6, 26);
+      drawGearShape(ctx, cx + 310, cy + 210, 124, 108, 14, -timeSec * 0.32 * phaseSpeed, 6, 26);
 
       // Golden recessed sundial spokes & Roman-style hour bands
-      ctx.strokeStyle = 'rgba(242, 192, 75, 0.32)';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle =
+        bossPhase === 3
+          ? `rgba(255, 140, 62, ${(0.38 + 0.14 * Math.sin(timeSec * 7)).toFixed(3)})`
+          : 'rgba(242, 192, 75, 0.32)';
+      ctx.lineWidth = bossPhase === 3 ? 3.2 : 2.5;
       ctx.beginPath();
       ctx.arc(cx, cy, 340, 0, Math.PI * 2);
       ctx.stroke();
@@ -928,18 +1004,32 @@ export class TileTextureCache {
         ctx.stroke();
       }
 
-      // Slowly sweeping golden sundial gnomon shadow/hand
-      const handAng = timeSec * 0.08 - Math.PI / 2;
-      ctx.strokeStyle = 'rgba(255, 224, 128, 0.38)';
+      // Sweeping golden sundial gnomon hand (accelerates + shudders in P2/P3)
+      const handAng = timeSec * 0.08 * phaseSpeed + shudder - Math.PI / 2;
+      ctx.strokeStyle = 'rgba(255, 224, 128, 0.42)';
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(cx + Math.cos(handAng) * 315, cy + Math.sin(handAng) * 315);
       ctx.stroke();
 
-      // Translucent obsidian glass glaze on top of the gearwork
+      // Phase 2/3 accelerating Zero Hour second hand
+      if (bossPhase >= 2) {
+        const secAng = timeSec * 0.45 * phaseSpeed - shudder * 1.4 - Math.PI / 2;
+        ctx.strokeStyle = bossPhase === 3 ? 'rgba(255, 106, 56, 0.72)' : 'rgba(242, 192, 75, 0.46)';
+        ctx.lineWidth = bossPhase === 3 ? 3 : 2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(secAng) * 336, cy + Math.sin(secAng) * 336);
+        ctx.stroke();
+      }
+
+      // Translucent obsidian glass glaze on top of the gearwork (pulses fiery gold in Phase 3)
       const glassAura = ctx.createRadialGradient(cx, cy, 40, cx, cy, 400);
-      glassAura.addColorStop(0, 'rgba(242, 184, 48, 0.08)');
+      glassAura.addColorStop(
+        0,
+        bossPhase === 3 ? 'rgba(255, 148, 56, 0.16)' : 'rgba(242, 184, 48, 0.08)',
+      );
       glassAura.addColorStop(0.6, 'rgba(20, 16, 12, 0.14)');
       glassAura.addColorStop(1, 'rgba(14, 11, 8, 0.02)');
       ctx.fillStyle = glassAura;
@@ -1138,6 +1228,28 @@ export class TileTextureCache {
     ctx.fillStyle = 'rgba(6, 14, 13, 0.45)';
     ctx.fillRect(x, y, w, 7);
 
+    // Waterfall mist spray puffs billowing softly along stone coping edges
+    for (let m = 0; m < 4; m += 1) {
+      const py = y + ((m + 0.5) / 4) * h;
+      const sway = Math.sin(timeSec * 1.8 + m * 1.4) * 3;
+      const mistA = 0.14 + 0.08 * Math.sin(timeSec * 2.2 + m);
+      ctx.fillStyle = `rgba(195, 248, 240, ${mistA.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x + 4 + sway, py, 9, 0, Math.PI * 2);
+      ctx.arc(x + w - 4 - sway, py, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 5 suspended frozen water droplets hovering over the rushing canal
+    for (let d = 0; d < 5; d += 1) {
+      const dx = x + 14 + ((d * 37) % Math.max(16, w - 28));
+      const dy = y + 18 + ((d * 53) % Math.max(16, h - 36)) + Math.sin(timeSec * 2.6 + d) * 2.2;
+      ctx.fillStyle = 'rgba(180, 250, 242, 0.72)';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     ctx.restore();
   }
 
@@ -1192,6 +1304,26 @@ export class TileTextureCache {
     ctx.beginPath();
     ctx.arc(bx, by, br, 0, Math.PI * 2);
     ctx.fill();
+
+    // Rising heat-shimmer waves & 3 ascending molten slag ember motes
+    ctx.strokeStyle = 'rgba(255, 208, 128, 0.22)';
+    ctx.lineWidth = 1.4;
+    for (let wIdx = 0; wIdx < 2; wIdx += 1) {
+      const wy = vy + vh * (0.3 + wIdx * 0.35) + Math.sin(timeSec * 3 + wIdx) * 3;
+      ctx.beginPath();
+      ctx.moveTo(vx + 6, wy);
+      ctx.quadraticCurveTo(vx + vw * 0.5, wy - 4, vx + vw - 6, wy);
+      ctx.stroke();
+    }
+    for (let m = 0; m < 3; m += 1) {
+      const frac = (timeSec * 0.85 + m * 0.33 + x * 0.01) % 1;
+      const mx = vx + vw * (0.25 + m * 0.25) + Math.sin(timeSec * 4 + m) * 4;
+      const my = vy + vh * 0.75 - frac * (vh * 0.9 + 14);
+      ctx.fillStyle = `rgba(255, 224, 138, ${(1 - frac).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(mx, my, 2.1 * (1 - frac * 0.4), 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Heavy iron corner clamps
     drawBrassRivet(ctx, x + 6, capY + 6, 2.6);

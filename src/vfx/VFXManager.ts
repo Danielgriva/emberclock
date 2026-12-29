@@ -6,6 +6,7 @@
 
 import type { Vec2 } from '../types/game';
 import type {
+  ImpactFrameOptions,
   IVFXManager,
   LightSource,
   SlashTrailOptions,
@@ -14,7 +15,7 @@ import type {
 import { CameraRig, type CameraConfig } from './CameraRig';
 import { FloatingTextSystem } from './FloatingText';
 import { LightingOverlay } from './LightingOverlay';
-import { ParticleSystem, VFX_PALETTE } from './ParticleSystem';
+import { ParticleSystem, VFX_PALETTE, type BiomeTheme } from './ParticleSystem';
 import { SlashTrailRenderer, type SlashComboStep } from './SlashTrail';
 
 export interface VFXManagerOptions {
@@ -66,10 +67,13 @@ export class VFXManager implements IVFXManager {
    * Renders ground-plane world effects beneath entities:
    * scorch decals, Chrono Stasis floor seals, and Boss danger telegraphs.
    */
-  public renderWorldBack(ctx: CanvasRenderingContext2D): void {
+  public renderWorldBack(
+    ctx: CanvasRenderingContext2D,
+    highContrastTelegraphs?: boolean,
+  ): void {
     this.particles.renderBack(ctx);
     this.lighting.renderStasisZones(ctx);
-    this.lighting.renderTelegraphs(ctx);
+    this.lighting.renderTelegraphs(ctx, highContrastTelegraphs);
   }
 
   /**
@@ -86,15 +90,16 @@ export class VFXManager implements IVFXManager {
   /**
    * Renders full-screen post-processing pass in screen space:
    * Chrono Stasis clock-face vignette, Echo Rewind scan-ripple, Low Vitality heartbeat,
-   * warm cinematic vignette, and impact screen flash.
+   * warm cinematic vignette, impact screen flash, and chromatic speedline impact frames.
    */
   public renderScreenPost(
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
     ambientAlpha = 0,
+    dpr?: number,
   ): void {
-    this.lighting.renderScreenPost(ctx, width, height, ambientAlpha);
+    this.lighting.renderScreenPost(ctx, width, height, ambientAlpha, dpr);
   }
 
   public clear(): void {
@@ -191,6 +196,45 @@ export class VFXManager implements IVFXManager {
     this.lighting.triggerFlash(color, alpha, duration);
   }
 
+  public triggerImpactFrame(options?: ImpactFrameOptions): void {
+    this.lighting.triggerImpactFrame(options);
+  }
+
+  public pushRibbonPoint(
+    id: string,
+    x: number,
+    y: number,
+    width?: number,
+    life?: number,
+    color?: string,
+    coreColor?: string,
+  ): void {
+    this.slashTrails.pushRibbonPoint(id, x, y, width, life, color, coreColor);
+  }
+
+  public clearRibbon(id: string): void {
+    this.slashTrails.clearRibbon(id);
+  }
+
+  public emitFootstepDust(
+    x: number,
+    y: number,
+    theme: BiomeTheme = 'foundry',
+    moveAngle = 0,
+  ): void {
+    this.particles.emitFootstepDust(x, y, theme, moveAngle);
+  }
+
+  public emitScorchDecal(
+    x: number,
+    y: number,
+    radius = 32,
+    accentColor: string = VFX_PALETTE.emberVermilion,
+    life = 6.5,
+  ): void {
+    this.particles.emitScorchDecal(x, y, radius, accentColor, life);
+  }
+
   public setDynamicLights(lights: LightSource[]): void {
     this.lighting.setDynamicLights(lights);
   }
@@ -227,12 +271,13 @@ export class VFXManager implements IVFXManager {
     width: number,
     height: number,
     ambientAlpha = 0,
+    dpr?: number,
   ): void {
     ctx.save();
     ctx.translate(-cameraOffset.x, -cameraOffset.y);
     this.lighting.renderWorldLights(ctx);
     ctx.restore();
-    this.lighting.renderScreenPost(ctx, width, height, ambientAlpha);
+    this.lighting.renderScreenPost(ctx, width, height, ambientAlpha, dpr);
   }
 
   // ---------------------------------------------------------------------------
@@ -245,14 +290,63 @@ export class VFXManager implements IVFXManager {
     aimAngle: number,
     comboStep: SlashComboStep,
     radius?: number,
+    intensityScale = 1,
   ): void {
-    this.slashTrails.addComboSlash(x, y, aimAngle, comboStep, radius);
+    this.slashTrails.addComboSlash(x, y, aimAngle, comboStep, radius, intensityScale);
     if (comboStep === 3) {
+      this.particles.emitScorchDecal(
+        x + Math.cos(aimAngle) * 32,
+        y + Math.sin(aimAngle) * 32,
+        24,
+        VFX_PALETTE.solarGold,
+        4.0,
+      );
       this.camera.punch(aimAngle, 6);
       this.camera.addTrauma(0.18);
     } else {
       this.camera.punch(aimAngle, 2.5);
     }
+  }
+
+  public onHeavyCleave(
+    x: number,
+    y: number,
+    aimAngle: number,
+    radius = 150,
+  ): void {
+    this.slashTrails.addSlash({
+      x,
+      y,
+      aimAngle,
+      radius,
+      arcSpan: Math.PI * 1.28,
+      thickness: 40,
+      duration: 0.34,
+      primaryColor: VFX_PALETTE.emberVermilion,
+      secondaryColor: VFX_PALETTE.solarGold,
+      coreColor: VFX_PALETTE.incandescentCore,
+      doubleCrescent: true,
+    });
+    this.particles.emitHeavyCleave(x, y, aimAngle, radius);
+    this.camera.punch(aimAngle, 11);
+    this.camera.addTrauma(0.5);
+    this.camera.triggerHitstop(0.075, 3.8);
+    this.camera.pulseZoom(1.07, 0.18, 0.08);
+    this.lighting.triggerFlash(VFX_PALETTE.solarGold, 0.42, 0.16);
+    this.lighting.triggerImpactFrame({
+      color: VFX_PALETTE.emberVermilion,
+      secondaryColor: VFX_PALETTE.solarGold,
+      intensity: 0.85,
+      durationSec: 0.16,
+    });
+  }
+
+  public onChronoDodge(x: number, y: number, dashAngle: number): void {
+    this.particles.emitChronoDodge(x, y, dashAngle);
+    this.floatingText.spawnCallout(x, y - 16, 'CHRONO DODGE!', 'rewind');
+    this.camera.triggerSlowMo(0.35, 0.22, 5.2);
+    this.camera.pulseZoom(1.05, 0.16, 0.08);
+    this.lighting.triggerFlash(VFX_PALETTE.oxidizedSeafoam, 0.32, 0.16);
   }
 
   public onBossSweep(
@@ -315,6 +409,13 @@ export class VFXManager implements IVFXManager {
     this.camera.triggerSlowMo(0.32, 0.22, 5.0);
     this.camera.pulseZoom(1.07, 0.22, 0.08);
     this.lighting.triggerFlash(VFX_PALETTE.parchmentIvory, 0.62, 0.18);
+    this.lighting.triggerImpactFrame({
+      color: VFX_PALETTE.solarGold,
+      secondaryColor: VFX_PALETTE.parchmentIvory,
+      intensity: 0.9,
+      durationSec: 0.15,
+      radialLines: 20,
+    });
   }
 
   public onStasisFreeze(x: number, y: number, radius: number): void {
@@ -339,6 +440,13 @@ export class VFXManager implements IVFXManager {
     this.camera.triggerHitstop(0.075, 4.0);
     this.camera.pulseZoom(1.06, 0.18, 0.09);
     this.lighting.triggerFlash(VFX_PALETTE.stasisAmber, 0.52, 0.2);
+    this.lighting.triggerImpactFrame({
+      color: VFX_PALETTE.stasisAmber,
+      secondaryColor: VFX_PALETTE.emberVermilion,
+      intensity: 0.85,
+      durationSec: 0.16,
+      radialLines: 18,
+    });
   }
 
   public onRewind(
@@ -362,6 +470,15 @@ export class VFXManager implements IVFXManager {
     color: string = VFX_PALETTE.emberVermilion,
   ): void {
     this.particles.emitDashTrail(x, y, angle, color);
+    this.slashTrails.pushRibbonPoint(
+      'player_dash',
+      x,
+      y,
+      13,
+      0.22,
+      color,
+      VFX_PALETTE.parchmentIvory,
+    );
   }
 
   public onBossSlam(x: number, y: number, radius: number): void {
@@ -383,6 +500,13 @@ export class VFXManager implements IVFXManager {
     this.camera.triggerHitstop(0.09, 4.5);
     this.camera.pulseZoom(1.1, 0.45, 0.14);
     this.lighting.triggerFlash(VFX_PALETTE.solarGold, 0.65, 0.28);
+    this.lighting.triggerImpactFrame({
+      color: VFX_PALETTE.solarGold,
+      secondaryColor: VFX_PALETTE.moltenCrimson,
+      intensity: 0.95,
+      durationSec: 0.22,
+      radialLines: 22,
+    });
   }
 
   public onLightningChain(

@@ -7,6 +7,7 @@
 
 import type { IAudioEngine } from '../audio';
 import { BESTIARY_BY_ID } from '../data';
+import type { ChronoSystem } from '../engine';
 import type {
   BossState,
   EnemyState,
@@ -19,6 +20,7 @@ import type {
   Vec2,
 } from '../types';
 import { VFX_PALETTE, type VFXManager } from '../vfx';
+import { tryTriggerChronoDodge, type ChronoDodgeInfo } from './PlayerCombat';
 import {
   angleDelta,
   circleIntersectsRect,
@@ -29,6 +31,7 @@ import {
   onPlayerPerfectParry,
   onProjectileParried,
   onStasisShatterOrKill,
+  recordTargetStasisDamage,
   type ObstacleRect,
   type RelicRuntimeState,
 } from './RelicHooks';
@@ -59,10 +62,12 @@ export interface ProjectileUpdateContext {
   obstacles: readonly ObstacleRect[];
   stasisFields: readonly StasisField[];
   relicRuntime: RelicRuntimeState;
+  chronoSystem?: ChronoSystem;
   worldBounds?: Rect;
   globalEnemyTimeScale?: number;
   vfx?: VFXManager;
   audio?: IAudioEngine;
+  onChronoDodge?: (info: ChronoDodgeInfo) => void;
 }
 
 export interface ProjectileUpdateResult {
@@ -72,6 +77,7 @@ export interface ProjectileUpdateResult {
   bossHit: boolean;
   bossDefeated: boolean;
   projectilesParried: number;
+  chronoDodgesTriggered: number;
   shardsEarned: number;
   scoreEarned: number;
 }
@@ -218,6 +224,7 @@ export function updateProjectiles(
     bossHit: false,
     bossDefeated: false,
     projectilesParried: 0,
+    chronoDodgesTriggered: 0,
     shardsEarned: 0,
     scoreEarned: 0,
   };
@@ -234,11 +241,11 @@ export function updateProjectiles(
     const proj = projectiles[i];
     if (!proj) continue;
 
-    // 1. Evaluate Chrono Stasis freezing on hostile projectiles
+    // 1. Evaluate Chrono Stasis freezing on hostile projectiles (player-owned Stasis only!)
     let stasisMult = 1.0;
     if (isHostileOwner(proj.owner)) {
       for (const field of stasisFields) {
-        if (field.lifetime <= 0) continue;
+        if (field.owner !== 'player' || field.lifetime <= 0) continue;
         const dist = Math.hypot(proj.pos.x - field.pos.x, proj.pos.y - field.pos.y);
         if (dist <= field.radius + proj.radius) {
           // Freeze mid-air inside Stasis bubble (0.02 residual drift for visual shimmer)
@@ -335,12 +342,13 @@ export function updateProjectiles(
         const reflected = onProjectileParried(player, proj, reflectAngle, vfx);
         newlySpawned.push(...reflected);
 
-        // Reward perfect projectile parry
+        // Reward perfect projectile parry + grant 1.1s Riposte window
         player.perfectParries += 1;
         player.chrono = Math.min(player.maxChrono, player.chrono + 18);
         player.score += 180;
         player.parryCooldown = Math.min(player.parryCooldown, 0.14);
         player.invulnTimer = Math.max(player.invulnTimer, 0.28);
+        player.riposteTimer = 1.1;
         result.projectilesParried += 1;
         result.scoreEarned += 180;
 
@@ -348,7 +356,15 @@ export function updateProjectiles(
         audio?.playSfx('parry_reflect', 0.95, 0.05);
 
         // Trigger Voltaic Escapement chain lightning on parry!
-        const lightning = onPlayerPerfectParry(player, relicRuntime, enemies, boss, vfx, audio);
+        const lightning = onPlayerPerfectParry(
+          player,
+          relicRuntime,
+          enemies,
+          boss,
+          vfx,
+          audio,
+          ctx.chronoSystem,
+        );
         for (const killed of lightning.killedEnemies) {
           handleEnemyKillRewards(killed, player, shardMult, result, vfx, audio);
         }
@@ -358,6 +374,13 @@ export function updateProjectiles(
 
         projectiles.splice(i, 1);
         continue;
+      }
+
+      // Perfect Chrono Dodge when dashing through a hostile projectile during first 0.14s of dash
+      if (player.dashTimer >= 0.02 && dist <= player.radius + proj.radius + 6) {
+        if (tryTriggerChronoDodge(player, vfx, audio, ctx.onChronoDodge)) {
+          result.chronoDodgesTriggered += 1;
+        }
       }
 
       // Direct hit on player (respect dash i-frames and invuln timer)
@@ -374,6 +397,7 @@ export function updateProjectiles(
           player.invulnTimer = 0.65;
           player.comboCount = 0;
           player.comboTimer = 0;
+          player.comboRank = 'D';
           result.playerDamageTaken += intake.immediateDamage;
 
           const knockAngle = Math.atan2(proj.vel.y, proj.vel.x);
@@ -447,10 +471,16 @@ export function updateProjectiles(
 
           const hitAngle = Math.atan2(proj.vel.y, proj.vel.x);
 
-          if (enemy.stasisFactor < 0.25) {
+          if (enemy.stasisFactor < 0.25 || ctx.chronoSystem?.isTargetFrozen(enemy.id)) {
             // Kinetic storage while enemy is frozen in Chrono Stasis!
-            const stored = relicRuntime.stasisStoredDamage.get(enemy.id) ?? 0;
-            relicRuntime.stasisStoredDamage.set(enemy.id, stored + hitRes.damage);
+            recordTargetStasisDamage(
+              enemy.id,
+              hitRes.damage,
+              enemy.pos,
+              enemy.radius,
+              relicRuntime,
+              ctx.chronoSystem,
+            );
             enemy.hitFlashTimer = 0.1;
             vfx?.spawnBurst({
               pos: enemy.pos,
@@ -506,84 +536,121 @@ export function updateProjectiles(
           const dist = Math.hypot(boss.pos.x - proj.pos.x, boss.pos.y - proj.pos.y);
           if (dist <= boss.radius + proj.radius) {
             proj.hitIds.push(boss.id);
-            result.bossHit = true;
 
-            let rawDmg = proj.damage;
-            if (boss.weakPointExposed) {
-              rawDmg = Math.round(rawDmg * 1.35);
-            }
-            // Parried orbs shatter Maren's shield or stagger Solis!
-            if (proj.parried) {
-              if (boss.shield > 0) {
-                boss.shield = Math.max(0, boss.shield - rawDmg * 2);
-                if (boss.shield <= 0) {
+            // P1 #9: Boss is immune during dramatic phase_shift transition
+            if (boss.state === 'phase_shift') {
+              vfx?.spawnBurst({
+                pos: proj.pos,
+                kind: 'spark',
+                count: 6,
+                color: VFX_PALETTE.burnishedBrass,
+                speedMin: 40,
+                speedMax: 120,
+                lifeMin: 0.14,
+                lifeMax: 0.26,
+              });
+              audio?.playSfx('parry_clang', 0.48, 0.12);
+              if (!proj.piercing) consumed = true;
+            } else if (
+              boss.bossId === 'vex' &&
+              (boss.counterStanceTimer ?? 0) > 0 &&
+              !boss.counterStanceTriggered
+            ) {
+              // Archon Vex Crimson Counter-Stance deflects projectile & triggers riposte lunge
+              boss.counterStanceTriggered = true;
+              vfx?.spawnShockwave(boss.pos, 115, VFX_PALETTE.moltenCrimson, 0.28, 4);
+              vfx?.spawnFloatingText(
+                { x: boss.pos.x, y: boss.pos.y - boss.radius - 16 },
+                'COUNTERED!',
+                VFX_PALETTE.moltenCrimson,
+                1.25,
+              );
+              audio?.playSfx('parry_clang', 0.95, 0.04);
+              if (!proj.piercing) consumed = true;
+            } else {
+              result.bossHit = true;
+
+              let rawDmg = proj.damage;
+              if (boss.weakPointExposed) {
+                rawDmg = Math.round(rawDmg * 1.35);
+              }
+              // Parried orbs shatter Maren's shield or stagger Solis!
+              if (proj.parried) {
+                if (boss.shield > 0) {
+                  boss.shield = Math.max(0, boss.shield - rawDmg * 2);
+                  if (boss.shield <= 0) {
+                    boss.weakPointExposed = true;
+                    boss.state = 'staggered';
+                    boss.stateTimer = 1.8;
+                    vfx?.spawnFloatingText(
+                      { x: boss.pos.x, y: boss.pos.y - boss.radius - 20 },
+                      'GUARD BROKEN!',
+                      VFX_PALETTE.solarGold,
+                      1.3,
+                    );
+                  }
+                } else if (boss.bossId === 'solis' || boss.bossId === 'maren') {
                   boss.weakPointExposed = true;
                   boss.state = 'staggered';
-                  boss.stateTimer = 1.8;
+                  boss.stateTimer = 1.25;
                   vfx?.spawnFloatingText(
-                    { x: boss.pos.x, y: boss.pos.y - boss.radius - 20 },
-                    'GUARD BROKEN!',
+                    { x: boss.pos.x, y: boss.pos.y - boss.radius - 18 },
+                    'PARRY PUNISH!',
                     VFX_PALETTE.solarGold,
-                    1.3,
+                    1.25,
                   );
                 }
-              } else if (boss.bossId === 'solis' || boss.bossId === 'maren') {
-                boss.weakPointExposed = true;
-                if (boss.state !== 'phase_shift') {
-                  boss.state = 'staggered';
-                  boss.stateTimer = 1.25;
-                }
-                vfx?.spawnFloatingText(
-                  { x: boss.pos.x, y: boss.pos.y - boss.radius - 18 },
-                  'PARRY PUNISH!',
-                  VFX_PALETTE.solarGold,
-                  1.25,
+              }
+
+              const hitRes = onPlayerAttackHit({
+                player,
+                runtime: relicRuntime,
+                baseDamage: rawDmg,
+                comboStep: 0,
+                targetId: boss.id,
+                targetIsBoss: true,
+                targetBoss: boss,
+                forceCrit: proj.parried || boss.weakPointExposed,
+              });
+
+              const hitAngle = Math.atan2(proj.vel.y, proj.vel.x);
+
+              if (boss.stasisFactor < 0.25 || ctx.chronoSystem?.isTargetFrozen(boss.id)) {
+                recordTargetStasisDamage(
+                  boss.id,
+                  hitRes.damage,
+                  boss.pos,
+                  boss.radius,
+                  relicRuntime,
+                  ctx.chronoSystem,
                 );
+                boss.hitFlashTimer = 0.08;
+                vfx?.spawnFloatingText(
+                  { x: boss.pos.x, y: boss.pos.y - boss.radius - 12 },
+                  `+${hitRes.damage}`,
+                  VFX_PALETTE.stasisAmber,
+                  1.05,
+                );
+                audio?.playSfx('stasis_tick', 0.7, 0.08);
+              } else {
+                boss.hp = Math.max(0, boss.hp - hitRes.damage);
+                boss.hitFlashTimer = 0.12;
+                vfx?.onHitEnemy(boss.pos.x, boss.pos.y, hitAngle, hitRes.damage, hitRes.isCrit);
+                audio?.playSfx(hitRes.isCrit ? 'hit_crit' : 'hit_enemy', 0.8, 0.06);
+
+                player.comboCount += 1;
+                player.comboTimer = 3.5;
+                if (player.comboCount > player.maxCombo) player.maxCombo = player.comboCount;
+
+                if (boss.hp <= 0) {
+                  boss.state = 'defeated';
+                  result.bossDefeated = true;
+                }
               }
-            }
 
-            const hitRes = onPlayerAttackHit({
-              player,
-              runtime: relicRuntime,
-              baseDamage: rawDmg,
-              comboStep: 0,
-              targetId: boss.id,
-              targetIsBoss: true,
-              targetBoss: boss,
-              forceCrit: proj.parried || boss.weakPointExposed,
-            });
-
-            const hitAngle = Math.atan2(proj.vel.y, proj.vel.x);
-
-            if (boss.stasisFactor < 0.25) {
-              const stored = relicRuntime.stasisStoredDamage.get(boss.id) ?? 0;
-              relicRuntime.stasisStoredDamage.set(boss.id, stored + hitRes.damage);
-              boss.hitFlashTimer = 0.08;
-              vfx?.spawnFloatingText(
-                { x: boss.pos.x, y: boss.pos.y - boss.radius - 12 },
-                `+${hitRes.damage}`,
-                VFX_PALETTE.stasisAmber,
-                1.05,
-              );
-              audio?.playSfx('stasis_tick', 0.7, 0.08);
-            } else {
-              boss.hp = Math.max(0, boss.hp - hitRes.damage);
-              boss.hitFlashTimer = 0.12;
-              vfx?.onHitEnemy(boss.pos.x, boss.pos.y, hitAngle, hitRes.damage, hitRes.isCrit);
-              audio?.playSfx(hitRes.isCrit ? 'hit_crit' : 'hit_enemy', 0.8, 0.06);
-
-              player.comboCount += 1;
-              player.comboTimer = 3.5;
-              if (player.comboCount > player.maxCombo) player.maxCombo = player.comboCount;
-
-              if (boss.hp <= 0) {
-                boss.state = 'defeated';
-                result.bossDefeated = true;
+              if (!proj.piercing) {
+                consumed = true;
               }
-            }
-
-            if (!proj.piercing) {
-              consumed = true;
             }
           }
         }

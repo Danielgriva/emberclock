@@ -10,6 +10,7 @@
 
 import type { IAudioEngine } from '../audio';
 import { BESTIARY_BY_ID } from '../data';
+import { BOSS_STASIS_TIME_SCALE, type ChronoSystem } from '../engine';
 import type {
   BossId,
   BossState,
@@ -18,11 +19,12 @@ import type {
   PlayerState,
   Projectile,
   Rect,
+  StasisField,
   Vec2,
 } from '../types';
 import { VFX_PALETTE, type VFXManager } from '../vfx';
 import { createEnemy } from './EnemyAI';
-import { applyPlayerDamage } from './PlayerCombat';
+import { applyPlayerDamage, type ChronoDodgeInfo } from './PlayerCombat';
 import { createProjectile } from './ProjectileSystem';
 import {
   arcIntersectsCircle,
@@ -54,9 +56,20 @@ export interface BossAIContext {
   obstacles: readonly ObstacleRect[];
   arenaBounds: Rect;
   relicRuntime: RelicRuntimeState;
+  chronoSystem?: ChronoSystem;
+  stasisFields?: StasisField[];
+  emitLifecycleFx?: boolean;
   globalEnemyTimeScale?: number;
   vfx?: VFXManager;
   audio?: IAudioEngine;
+  onChronoDodge?: (info: ChronoDodgeInfo) => void;
+}
+
+export interface SpawnedBossStasisFieldInfo {
+  pos: Vec2;
+  radius: number;
+  durationSec: number;
+  slowFactor: number;
 }
 
 export interface BossUpdateResult {
@@ -68,6 +81,7 @@ export interface BossUpdateResult {
   parriesTriggered: number;
   spawnedEnemies: EnemyState[];
   activeBeams: ActiveBossBeam[];
+  spawnedBossStasisFields?: SpawnedBossStasisFieldInfo[];
 }
 
 // ============================================================================
@@ -94,6 +108,14 @@ interface DelayedShadowDash {
   damage: number;
 }
 
+interface UndertowPoolFallback {
+  pos: Vec2;
+  radius: number;
+  remaining: number;
+  maxDuration: number;
+  slowFactor: number;
+}
+
 interface BossAuxState {
   patternIndex: number;
   subTimer: number;
@@ -107,10 +129,16 @@ interface BossAuxState {
   activeBeams: ActiveBossBeam[];
   introCalloutSent: boolean;
   defeatedTriggered: boolean;
+  orbitAngle: number;
+  coreDesyncTriggered: boolean;
+  counterRipostePending: boolean;
+  counterRiposteTimer: number;
+  undertowPools: UndertowPoolFallback[];
 }
 
 const bossAuxMap = new Map<string, BossAuxState>();
 let bossInstanceSeq = 1;
+let bossStasisFieldSeq = 1;
 
 function getBossAux(boss: BossState): BossAuxState {
   let aux = bossAuxMap.get(boss.id);
@@ -128,6 +156,11 @@ function getBossAux(boss: BossState): BossAuxState {
       activeBeams: [],
       introCalloutSent: false,
       defeatedTriggered: false,
+      orbitAngle: 0,
+      coreDesyncTriggered: false,
+      counterRipostePending: false,
+      counterRiposteTimer: 0,
+      undertowPools: [],
     };
     bossAuxMap.set(boss.id, aux);
   }
@@ -211,6 +244,7 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     parriesTriggered: 0,
     spawnedEnemies: [],
     activeBeams: [],
+    spawnedBossStasisFields: [],
   };
 
   aux.activeBeams.length = 0;
@@ -221,11 +255,16 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     boss.state = 'defeated';
     boss.telegraphKind = 'none';
     boss.telegraphProgress = 0;
+    boss.counterStanceTimer = 0;
+    boss.overclockTetherActive = false;
+    boss.zeroHourPulseTimer = 0;
     if (!aux.defeatedTriggered) {
       aux.defeatedTriggered = true;
       result.defeated = true;
-      vfx?.onEnemyDeath(boss.pos.x, boss.pos.y, spec.colorAccent, true);
-      audio?.playSfx('boss_defeat', 1.0, 0.02);
+      if (ctx.emitLifecycleFx) {
+        vfx?.onEnemyDeath(boss.pos.x, boss.pos.y, spec.colorAccent, true);
+        audio?.playSfx('boss_defeat', 1.0, 0.02);
+      }
     }
     return result;
   }
@@ -237,10 +276,20 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     aux.beamHitCooldown = Math.max(0, aux.beamHitCooldown - dt);
   }
 
-  const effDt = dt * boss.stasisFactor * globalScale;
+  // Boss stasis factor <= 0.20 satisfies < 0.25 kinetic-storage & interrupt checks while applying 0.35 slow resistance
+  const bossTimeScale = boss.stasisFactor < 0.25 ? BOSS_STASIS_TIME_SCALE : boss.stasisFactor;
+  const effDt = dt * bossTimeScale * globalScale;
+
+  // Update Eclipse Engine twin Sol/Umbra orbital cores & Stasis vulnerability every tick
+  if (boss.bossId === 'eclipse_engine') {
+    updateEclipseEngineCores(effDt, boss, aux, ctx);
+  }
+
+  // Update standalone Undertow pools fallback (when caller didn't pass chronoSystem)
+  tickUndertowFallbackPools(dt, aux, player, vfx);
 
   // 2. Always tick delayed arena AoEs & Shadow Echo dashes (scaled by effDt!)
-  tickDelayedHazards(effDt, boss, aux, player, enemies, projectiles, relicRuntime, result, vfx, audio);
+  tickDelayedHazards(effDt, boss, aux, player, enemies, projectiles, relicRuntime, result, vfx, audio, ctx.onChronoDodge);
 
   // 3. Check Phase Transitions (2 phases for bosses 1-4; 3 phases for Chronarch Solis!)
   const hpRatio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
@@ -253,11 +302,16 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     boss.telegraphKind = 'none';
     boss.telegraphProgress = 0;
     boss.weakPointExposed = false;
+    boss.counterStanceTimer = 0;
+    boss.counterStanceTriggered = false;
+    boss.overclockTetherActive = false;
+    boss.zeroHourPulseTimer = 0;
     boss.enraged = targetPhase >= 2;
     boss.vel.x = 0;
     boss.vel.y = 0;
     aux.patternIndex = 0;
     aux.subCounter = 0;
+    aux.counterRipostePending = false;
 
     // Refresh Maren's / Eclipse Engine's phase shield
     if (boss.bossId === 'maren') {
@@ -286,7 +340,9 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     if (!aux.introCalloutSent) {
       aux.introCalloutSent = true;
       result.calloutLine = spec.phases?.[0]?.calloutLine ?? null;
-      audio?.playSfx('boss_roar', 0.9, 0.04);
+      if (ctx.emitLifecycleFx) {
+        audio?.playSfx('boss_roar', 0.9, 0.04);
+      }
     }
     boss.stateTimer -= dt;
     if (boss.stateTimer <= 0) {
@@ -312,6 +368,9 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     boss.stateTimer -= effDt;
     boss.telegraphKind = 'none';
     boss.telegraphProgress = 0;
+    boss.counterStanceTimer = 0;
+    boss.overclockTetherActive = false;
+    boss.zeroHourPulseTimer = 0;
     boss.vel.x *= Math.exp(-9 * effDt);
     boss.vel.y *= Math.exp(-9 * effDt);
     boss.pos.x += boss.vel.x * effDt;
@@ -330,8 +389,9 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
   if (
     boss.bossId === 'vulkan' &&
     boss.stasisFactor < 0.25 &&
-    (boss.pattern === 'bull_rush' || boss.pattern === 'overheat_nova') &&
-    boss.state === 'attack'
+    ((boss.pattern === 'bull_rush' && boss.state === 'attack') ||
+      (boss.pattern === 'overheat_nova' &&
+        (boss.state === 'attack' || (boss.state === 'windup' && boss.telegraphProgress >= 0.4))))
   ) {
     boss.state = 'staggered';
     boss.stateTimer = 2.0;
@@ -344,6 +404,32 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
       VFX_PALETTE.stasisAmber,
       1.3,
     );
+    return result;
+  }
+
+  // Archon Vex Crimson Counter-Stance: Chrono Stasis shatters his defensive guard!
+  if (
+    boss.bossId === 'vex' &&
+    boss.pattern === 'counter_stance' &&
+    (boss.counterStanceTimer ?? 0) > 0 &&
+    boss.stasisFactor < 0.25
+  ) {
+    boss.counterStanceTimer = 0;
+    boss.counterStanceTriggered = false;
+    aux.counterRipostePending = false;
+    boss.state = 'staggered';
+    boss.stateTimer = 2.0;
+    boss.weakPointExposed = true;
+    boss.vel.x = 0;
+    boss.vel.y = 0;
+    vfx?.spawnShockwave(boss.pos, 130, VFX_PALETTE.stasisAmber, 0.35, 5);
+    vfx?.spawnFloatingText(
+      { x: boss.pos.x, y: boss.pos.y - boss.radius - 18 },
+      'STANCE SHATTERED!',
+      VFX_PALETTE.stasisAmber,
+      1.3,
+    );
+    audio?.playSfx('stasis_shatter', 0.9, 0.05);
     return result;
   }
 
@@ -404,6 +490,27 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
       boss.vel.x *= Math.exp(-10 * effDt);
       boss.vel.y *= Math.exp(-10 * effDt);
 
+      // Solis arena-center glide for 12-spoke clockhand_lasers & Phase 3 Zero Hour Time-Stop Shockwave
+      if (
+        boss.bossId === 'solis' &&
+        (boss.pattern === 'clockhand_lasers' || boss.pattern === 'zero_hour_shockwave')
+      ) {
+        const cx = arenaBounds.x + arenaBounds.w * 0.5;
+        const cy = arenaBounds.y + arenaBounds.h * 0.5;
+        const glide = 1 - Math.exp(-5.5 * effDt);
+        boss.pos.x += (cx - boss.pos.x) * glide;
+        boss.pos.y += (cy - boss.pos.y) * glide;
+        boss.telegraphPos = { x: boss.pos.x, y: boss.pos.y };
+        if (boss.pattern === 'zero_hour_shockwave') {
+          boss.zeroHourPulseTimer = Math.max(0, boss.stateTimer);
+        }
+      }
+
+      // Sister Maren Undertow Time-Freeze tracks player gently for first 35% of windup
+      if (boss.pattern === 'undertow_freeze' && boss.telegraphProgress < 0.35) {
+        boss.telegraphPos = { x: player.pos.x, y: player.pos.y };
+      }
+
       // Gentle aim tracking in first half of windup for directional attacks
       if (
         boss.telegraphProgress < 0.45 &&
@@ -429,6 +536,7 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
           arenaBounds,
           baseDmg,
           result,
+          ctx,
           vfx,
           audio,
         );
@@ -450,6 +558,7 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
         relicRuntime,
         baseDmg,
         result,
+        ctx,
         vfx,
         audio,
       );
@@ -460,6 +569,23 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
       }
 
       if (boss.stateTimer <= 0) {
+        // Clean up pattern-specific flags
+        if (boss.pattern === 'overclock_tether') {
+          boss.overclockTetherActive = false;
+        }
+        if (boss.pattern === 'zero_hour_shockwave') {
+          boss.zeroHourPulseTimer = 0;
+        }
+        if (boss.pattern === 'counter_stance') {
+          const triggered = Boolean(boss.counterStanceTriggered);
+          boss.counterStanceTimer = 0;
+          boss.counterStanceTriggered = false;
+          aux.counterRipostePending = false;
+          if (!triggered) {
+            // Waiting out Vex's stance leaves a brief counter-window
+            boss.weakPointExposed = true;
+          }
+        }
         // Multi-step combos (Vex 3-beat duelist combo, Solis 3-dash combo)
         if (handleMultiStepContinuation(boss, aux, player, dirToPlayer, audio)) {
           break;
@@ -474,9 +600,12 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
     case 'recover': {
       boss.stateTimer -= effDt;
       boss.telegraphKind = 'none';
+      boss.overclockTetherActive = false;
+      boss.counterStanceTimer = 0;
       boss.vel.x *= Math.exp(-9 * effDt);
       boss.vel.y *= Math.exp(-9 * effDt);
       if (boss.stateTimer <= 0) {
+        boss.weakPointExposed = false;
         boss.state = 'move';
         boss.stateTimer = Math.max(0.35, 0.72 * cdMult);
       }
@@ -514,9 +643,11 @@ export function updateBossAI(dt: number, ctx: BossAIContext): BossUpdateResult {
         attackerBoss: boss,
         enemies,
         boss,
+        chronoSystem: ctx.chronoSystem,
         vfx,
         audio,
         knockback: 220,
+        onChronoDodge: ctx.onChronoDodge,
       });
       result.playerDamageTaken += contactRes.damageTaken;
     }
@@ -568,17 +699,17 @@ function pickNextBossPattern(
     case 'maren':
       pool =
         boss.phase === 1
-          ? ['clepsydra_spiral', 'tide_sweep', 'water_blink']
+          ? ['clepsydra_spiral', 'undertow_freeze', 'tide_sweep', 'water_blink']
           : liveAdds < 2
-            ? ['dual_spiral_barrage', 'summon_acolytes', 'tide_sweep', 'water_blink']
-            : ['dual_spiral_barrage', 'tide_sweep', 'water_blink', 'clepsydra_spiral'];
+            ? ['dual_spiral_barrage', 'undertow_freeze', 'summon_acolytes', 'tide_sweep', 'water_blink']
+            : ['dual_spiral_barrage', 'undertow_freeze', 'tide_sweep', 'water_blink', 'clepsydra_spiral'];
       break;
 
     case 'vex':
       pool =
         boss.phase === 1
           ? ['pendulum_dash', 'duelist_combo', 'saw_blades', 'temporal_feint']
-          : ['shadow_echo_dash', 'duelist_combo', 'cross_arena_cleave', 'temporal_feint'];
+          : ['shadow_echo_dash', 'counter_stance', 'duelist_combo', 'cross_arena_cleave', 'temporal_feint'];
       break;
 
     case 'eclipse_engine':
@@ -587,7 +718,7 @@ function pickNextBossPattern(
           ? liveAdds < 2
             ? ['dual_core_laser', 'solar_shadow_rings', 'orb_turrets']
             : ['dual_core_laser', 'solar_shadow_rings']
-          : ['overdrive_beam_cross', 'homing_eclipse_salvo', 'solar_shadow_rings', 'dual_core_laser'];
+          : ['overdrive_beam_cross', 'overclock_tether', 'homing_eclipse_salvo', 'solar_shadow_rings'];
       break;
 
     case 'solis':
@@ -599,7 +730,7 @@ function pickNextBossPattern(
             ? ['time_fracture', 'rapid_dash_combo', 'summon_drones', 'sundial_blades']
             : ['time_fracture', 'rapid_dash_combo', 'solar_arcs', 'sundial_blades'];
       } else {
-        pool = ['clockhand_lasers', 'meteoric_slam', 'chrono_orb_punish', 'rapid_dash_combo'];
+        pool = ['zero_hour_shockwave', 'clockhand_lasers', 'meteoric_slam', 'chrono_orb_punish', 'rapid_dash_combo'];
       }
       break;
   }
@@ -687,6 +818,12 @@ function beginBossPatternWindup(
       boss.telegraphKind = 'ring';
       boss.telegraphRadius = 140;
       break;
+    case 'undertow_freeze':
+      windupSec = 0.68;
+      boss.telegraphKind = 'aoe';
+      boss.telegraphRadius = 145;
+      boss.telegraphPos = { x: player.pos.x, y: player.pos.y };
+      break;
 
     // --- ARCHON VEX ---
     case 'pendulum_dash':
@@ -694,6 +831,11 @@ function beginBossPatternWindup(
       windupSec = 0.52;
       boss.telegraphKind = 'line';
       boss.telegraphRadius = 380;
+      break;
+    case 'counter_stance':
+      windupSec = 0.38;
+      boss.telegraphKind = 'ring';
+      boss.telegraphRadius = 115;
       break;
     case 'duelist_combo':
       windupSec = 0.44;
@@ -741,6 +883,11 @@ function beginBossPatternWindup(
       aux.beamBaseAngle = aimAngle + Math.PI * 0.25;
       boss.telegraphAngle = aux.beamBaseAngle;
       break;
+    case 'overclock_tether':
+      windupSec = 0.68;
+      boss.telegraphKind = 'ring';
+      boss.telegraphRadius = 195;
+      break;
     case 'homing_eclipse_salvo':
       windupSec = 0.6;
       boss.telegraphKind = 'ring';
@@ -781,6 +928,12 @@ function beginBossPatternWindup(
       aux.beamBaseAngle = aimAngle + 0.35;
       boss.telegraphAngle = aux.beamBaseAngle;
       break;
+    case 'zero_hour_shockwave':
+      windupSec = 1.15;
+      boss.telegraphKind = 'ring';
+      boss.telegraphRadius = 340;
+      boss.zeroHourPulseTimer = 1.15;
+      break;
     case 'meteoric_slam':
       windupSec = 0.82;
       boss.telegraphKind = 'aoe';
@@ -808,7 +961,6 @@ function pushBossTelegraphToVfx(boss: BossState, vfx?: VFXManager): void {
 
   switch (boss.telegraphKind) {
     case 'aoe':
-    case 'ring':
       vfx.lighting.pushTelegraph({
         shape: 'circle',
         x: boss.telegraphPos.x,
@@ -818,6 +970,31 @@ function pushBossTelegraphToVfx(boss: BossState, vfx?: VFXManager): void {
         color,
         accentColor: VFX_PALETTE.solarGold,
       });
+      break;
+
+    case 'ring':
+      if (boss.pattern === 'zero_hour_shockwave') {
+        vfx.lighting.pushTelegraph({
+          shape: 'ring',
+          x: boss.pos.x,
+          y: boss.pos.y,
+          radius: boss.telegraphRadius,
+          innerRadius: 95,
+          progress: p,
+          color: VFX_PALETTE.stasisAmber,
+          accentColor: VFX_PALETTE.parchmentIvory,
+        });
+      } else {
+        vfx.lighting.pushTelegraph({
+          shape: 'circle',
+          x: boss.telegraphPos.x,
+          y: boss.telegraphPos.y,
+          radius: boss.telegraphRadius,
+          progress: p,
+          color,
+          accentColor: VFX_PALETTE.solarGold,
+        });
+      }
       break;
 
     case 'cone':
@@ -893,6 +1070,7 @@ function startBossPatternAttack(
   arenaBounds: Rect,
   baseDmg: number,
   result: BossUpdateResult,
+  ctx: BossAIContext,
   vfx?: VFXManager,
   audio?: IAudioEngine,
 ): void {
@@ -1079,7 +1257,78 @@ function startBossPatternAttack(
       break;
     }
 
+    case 'undertow_freeze': {
+      boss.stateTimer = 0.45;
+      const poolPos: Vec2 = {
+        x: clampNum(boss.telegraphPos.x, arenaBounds.x + 80, arenaBounds.x + arenaBounds.w - 80),
+        y: clampNum(boss.telegraphPos.y, arenaBounds.y + 80, arenaBounds.y + arenaBounds.h - 80),
+      };
+      const poolRadius = 145;
+      const poolDuration = 4.0;
+      const poolSlowFactor = 0.42;
+
+      if (ctx.chronoSystem) {
+        ctx.chronoSystem.addBossStasisField(poolPos, poolRadius, poolDuration, poolSlowFactor);
+      } else if (ctx.stasisFields) {
+        bossStasisFieldSeq += 1;
+        ctx.stasisFields.push({
+          id: `boss_undertow_${bossStasisFieldSeq}`,
+          pos: { x: poolPos.x, y: poolPos.y },
+          radius: poolRadius,
+          lifetime: poolDuration,
+          maxLifetime: poolDuration,
+          slowFactor: poolSlowFactor,
+          owner: 'boss',
+          trappedProjectiles: 0,
+        });
+      } else {
+        aux.undertowPools.push({
+          pos: { x: poolPos.x, y: poolPos.y },
+          radius: poolRadius,
+          remaining: poolDuration,
+          maxDuration: poolDuration,
+          slowFactor: poolSlowFactor,
+        });
+      }
+
+      result.spawnedBossStasisFields?.push({
+        pos: { x: poolPos.x, y: poolPos.y },
+        radius: poolRadius,
+        durationSec: poolDuration,
+        slowFactor: poolSlowFactor,
+      });
+
+      vfx?.spawnShockwave(poolPos, poolRadius, VFX_PALETTE.verdigrisTeal, 0.42, 5);
+      vfx?.spawnFloatingText(
+        { x: poolPos.x, y: poolPos.y - 26 },
+        'UNDERTOW STASIS!',
+        VFX_PALETTE.oxidizedSeafoam,
+        1.15,
+      );
+      audio?.playSfx('stasis_cast', 0.92, 0.04);
+      break;
+    }
+
     // ======================== ARCHON VEX ========================
+    case 'counter_stance': {
+      boss.stateTimer = 0.9;
+      boss.counterStanceTimer = 0.9;
+      boss.counterStanceTriggered = false;
+      aux.counterRipostePending = false;
+      aux.counterRiposteTimer = 0;
+      boss.vel.x = 0;
+      boss.vel.y = 0;
+      vfx?.spawnShockwave(boss.pos, 115, VFX_PALETTE.moltenCrimson, 0.3, 4);
+      vfx?.spawnFloatingText(
+        { x: boss.pos.x, y: boss.pos.y - boss.radius - 18 },
+        'COUNTER-STANCE!',
+        VFX_PALETTE.moltenCrimson,
+        1.2,
+      );
+      audio?.playSfx('parry_clang', 0.88, 0.05);
+      break;
+    }
+
     case 'pendulum_dash':
     case 'shadow_echo_dash': {
       boss.stateTimer = 0.36;
@@ -1180,6 +1429,21 @@ function startBossPatternAttack(
     case 'overdrive_beam_cross': {
       boss.stateTimer = 2.6;
       audio?.playSfx('boss_laser', 1.0, 0.02);
+      break;
+    }
+
+    case 'overclock_tether': {
+      boss.stateTimer = 1.8;
+      boss.overclockTetherActive = true;
+      aux.subCounter = 0;
+      vfx?.spawnShockwave(boss.pos, 165, VFX_PALETTE.solarGold, 0.36, 4);
+      vfx?.spawnFloatingText(
+        { x: boss.pos.x, y: boss.pos.y - boss.radius - 18 },
+        'OVERCLOCK TETHER!',
+        VFX_PALETTE.solarGold,
+        1.2,
+      );
+      audio?.playSfx('boss_laser', 0.95, 0.04);
       break;
     }
 
@@ -1330,10 +1594,23 @@ function startBossPatternAttack(
         const a = angle + (i === 0 ? -1.2 : 1.2);
         const sx = clampNum(boss.pos.x + Math.cos(a) * 125, arenaBounds.x + 70, arenaBounds.x + arenaBounds.w - 70);
         const sy = clampNum(boss.pos.y + Math.sin(a) * 125, arenaBounds.y + 70, arenaBounds.y + arenaBounds.h - 70);
-        const drone = createEnemy('pendulum_drone', sx, sy, 1.25, false);
-        enemies.push(drone);
-        result.spawnedEnemies.push(drone);
-        vfx?.spawnShockwave({ x: sx, y: sy }, 68, VFX_PALETTE.solarGold, 0.35, 3);
+        const clone = createEnemy('rift_stalker', sx, sy, 1.1, false);
+        clone.name = 'Solis Mirror Clone';
+        clone.isMirrorClone = true;
+        clone.hp = Math.round(clone.maxHp * 0.85);
+        clone.maxHp = clone.hp;
+        clone.dropShards = 18;
+        enemies.push(clone);
+        result.spawnedEnemies.push(clone);
+        vfx?.spawnShockwave({ x: sx, y: sy }, 74, VFX_PALETTE.solarGold, 0.38, 4);
+      }
+      if (toSpawn > 0) {
+        vfx?.spawnFloatingText(
+          { x: boss.pos.x, y: boss.pos.y - boss.radius - 18 },
+          'FRACTURED MINUTE!',
+          VFX_PALETTE.solarGold,
+          1.2,
+        );
       }
       audio?.playSfx('echo_spawn', 0.9, 0.05);
       break;
@@ -1351,8 +1628,36 @@ function startBossPatternAttack(
     case 'clockhand_lasers': {
       // Phase 3: 12-spoke / 6-line diameter clock-hand sweeping lasers across the Sanctum!
       boss.stateTimer = 2.85;
-      // Move smoothly toward arena center if far
       audio?.playSfx('boss_laser', 1.0, 0.02);
+      break;
+    }
+
+    case 'zero_hour_shockwave': {
+      // Phase 3: Zero Hour Time-Stop Shockwave (annulus [95, 340], eye of the storm < 95px is safe!)
+      boss.stateTimer = 0.65;
+      boss.zeroHourPulseTimer = 0.65;
+      aux.didMeleeHit = false;
+      vfx?.spawnShockwave(boss.pos, 340, VFX_PALETTE.stasisAmber, 0.55, 7);
+      vfx?.camera.triggerSlowMo(0.45, 0.25, 4.0);
+      vfx?.triggerFlash(VFX_PALETTE.solarGold, 0.42, 0.2);
+      vfx?.spawnFloatingText(
+        { x: boss.pos.x, y: boss.pos.y - boss.radius - 22 },
+        'ZERO HOUR — TIME STOP!',
+        VFX_PALETTE.solarGold,
+        1.35,
+      );
+      audio?.playSfx('boss_slam', 1.0, 0.02);
+
+      // Brief time-stop ripple field
+      if (ctx.chronoSystem) {
+        ctx.chronoSystem.addBossStasisField(boss.pos, 340, 1.2, 0.55);
+      }
+      result.spawnedBossStasisFields?.push({
+        pos: { x: boss.pos.x, y: boss.pos.y },
+        radius: 340,
+        durationSec: 1.2,
+        slowFactor: 0.55,
+      });
       break;
     }
 
@@ -1406,6 +1711,7 @@ function updateBossPatternAttack(
   relicRuntime: RelicRuntimeState,
   baseDmg: number,
   result: BossUpdateResult,
+  ctx: BossAIContext,
   vfx?: VFXManager,
   audio?: IAudioEngine,
 ): void {
@@ -1698,7 +2004,137 @@ function updateBossPatternAttack(
           result,
           vfx,
           audio,
+          ctx.onChronoDodge,
         );
+      }
+      break;
+    }
+
+    case 'counter_stance': {
+      // Archon Vex Crimson Counter-Stance: if struck by player, launch a fast parryable riposte lunge!
+      boss.counterStanceTimer = Math.max(0, (boss.counterStanceTimer ?? 0) - dt);
+      if (boss.counterStanceTriggered && !aux.counterRipostePending) {
+        aux.counterRipostePending = true;
+        aux.counterRiposteTimer = 0.26;
+        boss.stateTimer = Math.max(boss.stateTimer, 0.34);
+        const aimAngle = Math.atan2(player.pos.y - boss.pos.y, player.pos.x - boss.pos.x);
+        boss.telegraphAngle = aimAngle;
+        boss.facing = { x: Math.cos(aimAngle), y: Math.sin(aimAngle) };
+        vfx?.lighting.pushTelegraph({
+          shape: 'line',
+          x: boss.pos.x,
+          y: boss.pos.y,
+          length: 210,
+          width: 44,
+          angle: aimAngle,
+          progress: 0.85,
+          color: VFX_PALETTE.moltenCrimson,
+          accentColor: VFX_PALETTE.solarGold,
+        });
+      }
+
+      if (aux.counterRipostePending) {
+        aux.counterRiposteTimer -= dt;
+        if (aux.counterRiposteTimer <= 0 && !aux.didMeleeHit) {
+          aux.didMeleeHit = true;
+          const aimAngle = Math.atan2(player.pos.y - boss.pos.y, player.pos.x - boss.pos.x);
+          boss.vel.x = Math.cos(aimAngle) * 580;
+          boss.vel.y = Math.sin(aimAngle) * 580;
+          vfx?.onBossSweep(boss.pos.x, boss.pos.y, aimAngle, 145, Math.PI * 0.85, VFX_PALETTE.moltenCrimson);
+          audio?.playSfx('heavy_slash', 0.95, 0.04);
+
+          const dist = Math.hypot(player.pos.x - boss.pos.x, player.pos.y - boss.pos.y);
+          if (player.alive && dist <= 185 + player.radius) {
+            const dmgRes = applyPlayerDamage(player, Math.round(baseDmg * 1.15), boss.pos, relicRuntime, {
+              parryable: true,
+              attackerBoss: boss,
+              enemies,
+              boss,
+              chronoSystem: ctx.chronoSystem,
+              vfx,
+              audio,
+              knockback: 230,
+              onChronoDodge: ctx.onChronoDodge,
+            });
+            result.playerDamageTaken += dmgRes.damageTaken;
+            if (dmgRes.parried) result.parriesTriggered += 1;
+          }
+          boss.counterStanceTimer = 0;
+          boss.stateTimer = Math.min(boss.stateTimer, 0.08);
+        }
+      }
+      break;
+    }
+
+    case 'overclock_tether': {
+      // Eclipse Engine P2: twin opposing rotating tether beams + finishing Core Re-Synchronization Pulse
+      boss.overclockTetherActive = true;
+      for (let k = 0; k < 2; k += 1) {
+        const a = aux.orbitAngle + k * Math.PI;
+        emitAndResolveBossBeam(
+          boss,
+          aux,
+          a,
+          155,
+          22,
+          k === 0 ? VFX_PALETTE.solarGold : VFX_PALETTE.verdigrisTeal,
+          Math.round(baseDmg * 0.8),
+          player,
+          enemies,
+          relicRuntime,
+          result,
+          vfx,
+          audio,
+          ctx.onChronoDodge,
+        );
+      }
+
+      // Finishing 195px Core Re-Synchronization Pulse unless Stasis-interrupted
+      if (boss.stateTimer <= 0.14 && aux.subCounter === 0) {
+        aux.subCounter = 1;
+        if (boss.stasisFactor >= 0.25 && !boss.solCoreFrozen && !boss.umbraCoreFrozen) {
+          vfx?.onBossSlam(boss.pos.x, boss.pos.y, 195);
+          audio?.playSfx('boss_slam', 0.9, 0.04);
+          const dist = Math.hypot(player.pos.x - boss.pos.x, player.pos.y - boss.pos.y);
+          if (player.alive && dist <= 195 + player.radius) {
+            const dmgRes = applyPlayerDamage(player, Math.round(baseDmg * 0.95), boss.pos, relicRuntime, {
+              parryable: false,
+              attackerBoss: boss,
+              enemies,
+              boss,
+              chronoSystem: ctx.chronoSystem,
+              vfx,
+              audio,
+              knockback: 220,
+              onChronoDodge: ctx.onChronoDodge,
+            });
+            result.playerDamageTaken += dmgRes.damageTaken;
+          }
+        }
+      }
+      break;
+    }
+
+    case 'zero_hour_shockwave': {
+      boss.zeroHourPulseTimer = Math.max(0, boss.stateTimer);
+      if (!aux.didMeleeHit && player.alive) {
+        aux.didMeleeHit = true;
+        const dist = Math.hypot(player.pos.x - boss.pos.x, player.pos.y - boss.pos.y);
+        // Annular shockwave [95, 340]: dashing into < 95px eye or backing > 340px avoids cleanly!
+        if (dist >= 95 && dist <= 340 + player.radius * 0.4) {
+          const dmgRes = applyPlayerDamage(player, Math.round(baseDmg * 1.15), boss.pos, relicRuntime, {
+            parryable: false,
+            attackerBoss: boss,
+            enemies,
+            boss,
+            chronoSystem: ctx.chronoSystem,
+            vfx,
+            audio,
+            knockback: 260,
+            onChronoDodge: ctx.onChronoDodge,
+          });
+          result.playerDamageTaken += dmgRes.damageTaken;
+        }
       }
       break;
     }
@@ -1719,6 +2155,7 @@ function emitAndResolveBossBeam(
   result: BossUpdateResult,
   vfx?: VFXManager,
   audio?: IAudioEngine,
+  onChronoDodge?: (info: ChronoDodgeInfo) => void,
 ): void {
   aux.activeBeams.push({
     origin: { x: boss.pos.x, y: boss.pos.y },
@@ -1756,6 +2193,7 @@ function emitAndResolveBossBeam(
         vfx,
         audio,
         knockback: 180,
+        onChronoDodge,
       });
       result.playerDamageTaken += dmgRes.damageTaken;
     }
@@ -1817,6 +2255,7 @@ function tickDelayedHazards(
   result: BossUpdateResult,
   vfx?: VFXManager,
   audio?: IAudioEngine,
+  onChronoDodge?: (info: ChronoDodgeInfo) => void,
 ): void {
   // 1. Delayed AoE Zones (Mortars, Undertow Rings, Judgement Pillars, Time Fractures)
   for (let i = aux.delayedAoes.length - 1; i >= 0; i -= 1) {
@@ -1881,6 +2320,7 @@ function tickDelayedHazards(
             vfx,
             audio,
             knockback: 210,
+            onChronoDodge,
           });
           result.playerDamageTaken += dmgRes.damageTaken;
         }
@@ -1934,12 +2374,102 @@ function tickDelayedHazards(
           vfx,
           audio,
           knockback: 180,
+          onChronoDodge,
         });
         result.playerDamageTaken += dmgRes.damageTaken;
         if (dmgRes.parried) result.parriesTriggered += 1;
       }
 
       aux.shadowDashes.splice(i, 1);
+    }
+  }
+}
+
+function updateEclipseEngineCores(
+  effDt: number,
+  boss: BossState,
+  aux: BossAuxState,
+  ctx: BossAIContext,
+): void {
+  aux.orbitAngle += effDt * (boss.phase >= 2 ? 1.95 : 1.35);
+  const orbitRadius =
+    boss.pattern === 'overclock_tether' && boss.state === 'attack'
+      ? 125
+      : boss.phase >= 2
+        ? 84
+        : 68;
+  const cos = Math.cos(aux.orbitAngle);
+  const sin = Math.sin(aux.orbitAngle);
+  const solPos: Vec2 = { x: boss.pos.x + cos * orbitRadius, y: boss.pos.y + sin * orbitRadius };
+  const umbraPos: Vec2 = { x: boss.pos.x - cos * orbitRadius, y: boss.pos.y - sin * orbitRadius };
+  boss.solCorePos = solPos;
+  boss.umbraCorePos = umbraPos;
+
+  const isCoreFrozen = (corePos: Vec2): boolean => {
+    if (boss.stasisFactor < 0.25) return true;
+    if (ctx.chronoSystem?.isPointInStasis(corePos, 24, 'player')) return true;
+    if (ctx.stasisFields) {
+      for (let i = 0; i < ctx.stasisFields.length; i++) {
+        const f = ctx.stasisFields[i];
+        if (f.owner !== 'player' || f.lifetime <= 0) continue;
+        if (Math.hypot(corePos.x - f.pos.x, corePos.y - f.pos.y) <= f.radius + 24) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  boss.solCoreFrozen = isCoreFrozen(solPos);
+  boss.umbraCoreFrozen = isCoreFrozen(umbraPos);
+
+  if (boss.solCoreFrozen || boss.umbraCoreFrozen) {
+    boss.weakPointExposed = true;
+    if (!aux.coreDesyncTriggered) {
+      aux.coreDesyncTriggered = true;
+      if (boss.shield > 0) {
+        boss.shield = Math.max(0, Math.round(boss.shield * 0.5));
+      }
+      ctx.vfx?.spawnFloatingText(
+        { x: boss.pos.x, y: boss.pos.y - boss.radius - 20 },
+        'CORE DESYNCHRONIZED!',
+        VFX_PALETTE.stasisAmber,
+        1.25,
+      );
+    }
+  } else {
+    aux.coreDesyncTriggered = false;
+  }
+}
+
+function tickUndertowFallbackPools(
+  dt: number,
+  aux: BossAuxState,
+  player: PlayerState,
+  vfx?: VFXManager,
+): void {
+  for (let i = aux.undertowPools.length - 1; i >= 0; i -= 1) {
+    const pool = aux.undertowPools[i];
+    pool.remaining -= dt;
+    if (pool.remaining <= 0) {
+      aux.undertowPools.splice(i, 1);
+      continue;
+    }
+    vfx?.lighting.pushTelegraph({
+      shape: 'circle',
+      x: pool.pos.x,
+      y: pool.pos.y,
+      radius: pool.radius,
+      progress: 1 - pool.remaining / Math.max(0.1, pool.maxDuration),
+      color: VFX_PALETTE.verdigrisTeal,
+      accentColor: VFX_PALETTE.moltenCrimson,
+    });
+    if (player.alive && player.invulnTimer <= 0 && player.dashTimer <= 0) {
+      const dist = Math.hypot(player.pos.x - pool.pos.x, player.pos.y - pool.pos.y);
+      if (dist <= pool.radius + player.radius) {
+        player.vel.x *= pool.slowFactor;
+        player.vel.y *= pool.slowFactor;
+      }
     }
   }
 }

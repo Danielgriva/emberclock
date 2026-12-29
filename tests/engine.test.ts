@@ -460,6 +460,46 @@ describe('InputManager', () => {
     expect(input.isTouchActive()).toBe(false);
     expect(input.getAimAngle(playerPos, cam)).toBeCloseTo(0, 4);
   });
+
+  it('supports setModalBlocking to suppress combat buffers while allowing KeyP pause', () => {
+    const input = new InputManager({ bufferWindowMs: 140 });
+
+    // KeyP triggers pause justPressed and held state
+    input.simulateKeyDown('KeyP', 100);
+    expect(input.wasJustPressed('pause')).toBe(true);
+    expect(input.isActionHeld('pause')).toBe(true);
+    input.simulateKeyUp('KeyP');
+    input.endFrame();
+    expect(input.isActionHeld('pause')).toBe(false);
+
+    // Pre-buffer an attack, then enable modal blocking -> existing buffer clears & new combat buffers suppressed
+    input.simulateKeyDown('KeyJ', 200);
+    expect(input.hasBuffered('attack', 220)).toBe(true);
+
+    input.setModalBlocking(true);
+    expect(input.isModalBlocking()).toBe(true);
+    expect(input.hasBuffered('attack', 220)).toBe(false);
+
+    input.simulateKeyUp('KeyJ');
+    input.simulateKeyDown('Space', 250);
+    input.simulatePointerDown(0, 260);
+    expect(input.hasBuffered('dash', 260)).toBe(false);
+    expect(input.hasBuffered('attack', 260)).toBe(false);
+
+    // Pause shortcut (KeyP / Escape) still works while modal blocking is active
+    input.simulateKeyDown('KeyP', 270);
+    expect(input.wasJustPressed('pause')).toBe(true);
+    input.simulateKeyUp('KeyP');
+    input.simulateKeyUp('Space');
+    input.simulatePointerUp(0);
+    input.endFrame();
+
+    // Disabling modal blocking restores combat buffering
+    input.setModalBlocking(false);
+    expect(input.isModalBlocking()).toBe(false);
+    input.simulateKeyDown('Space', 300);
+    expect(input.hasBuffered('dash', 320)).toBe(true);
+  });
 });
 
 describe('ChronoSystem', () => {
@@ -565,7 +605,8 @@ describe('ChronoSystem', () => {
     expect(captureEvents.some((e) => e.type === 'stasis_capture' && e.targetId === 'e_main')).toBe(true);
     expect(enemyMain.state).toBe('frozen');
     expect(enemyMain.stasisFactor).toBeLessThan(0.1);
-    expect(boss.stasisFactor).toBeCloseTo(0.35, 5);
+    expect(boss.stasisFactor).toBeCloseTo(0.2, 5);
+    expect(boss.stasisFactor).toBeLessThan(0.25);
     expect(enemyProj.stasisFactor).toBeLessThan(0.1);
     expect(playerProj.stasisFactor).toBe(1);
     expect(chrono.isTargetFrozen('e_main')).toBe(true);

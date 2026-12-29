@@ -91,6 +91,7 @@ export interface TimelineNode {
   unlockFlag?: string;
   relicHint?: string;
   pathAffinity?: ChronoPath;
+  replaySceneId?: string;
 }
 
 export type RelicRarity = 'common' | 'rare' | 'mythic';
@@ -215,4 +216,27 @@ export interface EndingDef {
   narrationQuote: string;
   themeColor: string;
   badgeLabel: string;
+}
+
+export type AmbientBarkTrigger =
+  | 'chapter_enter'
+  | 'puzzle_hint'
+  | 'combat_hint'
+  | 'boss_taunt'
+  | 'boss_phase_2'
+  | 'boss_phase_3'
+  | 'boss_low_hp'
+  | 'secret_echo';
+
+export interface AmbientBark {
+  id: string;
+  speaker: SpeakerId;
+  speakerName: string;
+  chapter?: ChapterId;
+  bossId?: BossId;
+  trigger: AmbientBarkTrigger;
+  contextKey?: string;
+  text: string;
+  durationSec: number;
+  accentColor?: string;
 }

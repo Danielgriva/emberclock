@@ -125,7 +125,7 @@ export class DialogueOverlay {
 
     this.promptEl = document.createElement('span');
     this.promptEl.id = 'dialogue-advance-prompt';
-    this.promptEl.textContent = 'Click or press [Space] to continue';
+    this.promptEl.innerHTML = 'Tap<span class="kbd-hint"> or press [Space]</span> to continue';
 
     this.skipBtn = document.createElement('button');
     this.skipBtn.type = 'button';
@@ -141,7 +141,7 @@ export class DialogueOverlay {
     appendNodes(footer, this.promptEl, this.skipBtn);
 
     appendNodes(this.boxEl, header, this.textEl, this.choicesEl, footer);
-    this.boxEl.addEventListener('click', (e) => {
+    this.root.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (target && target.closest('button')) return;
       this.handleAdvanceInteraction();
@@ -265,7 +265,7 @@ export class DialogueOverlay {
 
     const hasChoices = Boolean(line.choices && line.choices.length > 0);
     this.skipBtn.classList.toggle('is-hidden', hasChoices);
-    this.promptEl.textContent = 'Tap or press [Space] to reveal';
+    this.promptEl.innerHTML = 'Tap<span class="kbd-hint"> or press [Space]</span> to reveal';
 
     this.startTyping();
   }
@@ -323,9 +323,10 @@ export class DialogueOverlay {
 
     if (this.currentLine?.choices && this.currentLine.choices.length > 0) {
       this.renderChoices(this.currentLine.choices);
-      this.promptEl.textContent = 'Tap a Temporal Choice (or press 1–3)';
+      this.promptEl.innerHTML =
+        'Tap a Temporal Choice<span class="kbd-hint"> (or press 1–3)</span>';
     } else {
-      this.promptEl.textContent = 'Tap or press [Space] to continue';
+      this.promptEl.innerHTML = 'Tap<span class="kbd-hint"> or press [Space]</span> to continue';
     }
   }
 

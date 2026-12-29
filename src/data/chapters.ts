@@ -4,6 +4,8 @@ import type {
   ChapterId,
   ChapterPalette,
   ChapterWaveSpec,
+  DestructibleProp,
+  DestructiblePropKind,
   EnemyKind,
   MusicMood,
   PuzzlePropKind,
@@ -936,6 +938,87 @@ export const CHAPTERS: readonly ChapterData[] = [
   },
 ];
 
+export interface ChapterDestructibleSpec {
+  id: string;
+  kind: DestructiblePropKind;
+  x: number;
+  y: number;
+  radius?: number;
+  hp?: number;
+  shardDrop?: number;
+  healDrop?: number;
+  explosive?: boolean;
+  explosionRadius?: number;
+  explosionDamage?: number;
+}
+
+export const CHAPTER_DESTRUCTIBLES: Readonly<Record<ChapterId, readonly ChapterDestructibleSpec[]>> = {
+  1: [
+    { id: 'ch1_urn_1', kind: 'brass_urn', x: 240, y: 310, shardDrop: 10, healDrop: 0 },
+    { id: 'ch1_cask_1', kind: 'ember_cask', x: 430, y: 460, explosive: true, shardDrop: 8 },
+    { id: 'ch1_urn_2', kind: 'brass_urn', x: 560, y: 740, shardDrop: 12, healDrop: 14 },
+    { id: 'ch1_cask_2', kind: 'ember_cask', x: 760, y: 360, explosive: true, shardDrop: 10 },
+    { id: 'ch1_cask_3', kind: 'ember_cask', x: 890, y: 650, explosive: true, shardDrop: 10 },
+    { id: 'ch1_urn_3', kind: 'brass_urn', x: 1040, y: 240, shardDrop: 14, healDrop: 16 },
+  ],
+  2: [
+    { id: 'ch2_urn_1', kind: 'brass_urn', x: 250, y: 680, shardDrop: 12, healDrop: 14 },
+    { id: 'ch2_cask_1', kind: 'ember_cask', x: 490, y: 420, explosive: true, shardDrop: 10 },
+    { id: 'ch2_urn_2', kind: 'brass_urn', x: 640, y: 260, shardDrop: 14, healDrop: 0 },
+    { id: 'ch2_cask_2', kind: 'ember_cask', x: 810, y: 580, explosive: true, shardDrop: 12 },
+    { id: 'ch2_urn_3', kind: 'brass_urn', x: 960, y: 770, shardDrop: 14, healDrop: 16 },
+    { id: 'ch2_cask_3', kind: 'ember_cask', x: 1120, y: 350, explosive: true, shardDrop: 12 },
+  ],
+  3: [
+    { id: 'ch3_cask_1', kind: 'ember_cask', x: 310, y: 390, explosive: true, shardDrop: 12 },
+    { id: 'ch3_urn_1', kind: 'brass_urn', x: 450, y: 720, shardDrop: 14, healDrop: 16 },
+    { id: 'ch3_cask_2', kind: 'ember_cask', x: 690, y: 490, explosive: true, shardDrop: 12 },
+    { id: 'ch3_urn_2', kind: 'brass_urn', x: 840, y: 250, shardDrop: 16, healDrop: 0 },
+    { id: 'ch3_cask_3', kind: 'ember_cask', x: 980, y: 630, explosive: true, shardDrop: 14 },
+    { id: 'ch3_urn_3', kind: 'brass_urn', x: 1110, y: 340, shardDrop: 16, healDrop: 18 },
+  ],
+  4: [
+    { id: 'ch4_urn_1', kind: 'brass_urn', x: 260, y: 350, shardDrop: 16, healDrop: 16 },
+    { id: 'ch4_cask_1', kind: 'ember_cask', x: 520, y: 520, explosive: true, shardDrop: 14 },
+    { id: 'ch4_urn_2', kind: 'brass_urn', x: 680, y: 760, shardDrop: 18, healDrop: 0 },
+    { id: 'ch4_cask_2', kind: 'ember_cask', x: 850, y: 380, explosive: true, shardDrop: 14 },
+    { id: 'ch4_cask_3', kind: 'ember_cask', x: 1020, y: 610, explosive: true, shardDrop: 16 },
+    { id: 'ch4_urn_3', kind: 'brass_urn', x: 1130, y: 270, shardDrop: 18, healDrop: 20 },
+  ],
+  5: [
+    { id: 'ch5_urn_1', kind: 'brass_urn', x: 290, y: 320, shardDrop: 18, healDrop: 18 },
+    { id: 'ch5_cask_1', kind: 'ember_cask', x: 480, y: 540, explosive: true, shardDrop: 16 },
+    { id: 'ch5_urn_2', kind: 'brass_urn', x: 660, y: 720, shardDrop: 20, healDrop: 18 },
+    { id: 'ch5_cask_2', kind: 'ember_cask', x: 810, y: 370, explosive: true, shardDrop: 16 },
+    { id: 'ch5_cask_3', kind: 'ember_cask', x: 960, y: 560, explosive: true, shardDrop: 18 },
+    { id: 'ch5_urn_3', kind: 'brass_urn', x: 1080, y: 280, shardDrop: 22, healDrop: 22 },
+  ],
+};
+
+export function createChapterDestructibles(chapterId: ChapterId): DestructibleProp[] {
+  const specs = CHAPTER_DESTRUCTIBLES[chapterId] ?? [];
+  return specs.map((spec) => {
+    const isCask = spec.kind === 'ember_cask';
+    const maxHp = spec.hp ?? (isCask ? 18 : 14);
+    return {
+      id: spec.id,
+      kind: spec.kind,
+      pos: { x: spec.x, y: spec.y },
+      radius: spec.radius ?? (isCask ? 17 : 14),
+      hp: maxHp,
+      maxHp,
+      destroyed: false,
+      broken: false,
+      hitFlashTimer: 0,
+      shardDrop: spec.shardDrop ?? (isCask ? 10 : 12),
+      healDrop: spec.healDrop ?? 0,
+      explosive: spec.explosive ?? isCask,
+      explosionRadius: spec.explosionRadius ?? (isCask ? 115 : 0),
+      explosionDamage: spec.explosionDamage ?? (isCask ? 46 : 0),
+    };
+  });
+}
+
 export const CHAPTER_BY_ID: Readonly<Record<ChapterId, ChapterData>> = {
   1: CHAPTERS[0],
   2: CHAPTERS[1],
@@ -954,6 +1037,8 @@ export type {
   ChapterId,
   ChapterPalette,
   ChapterWaveSpec,
+  DestructibleProp,
+  DestructiblePropKind,
   EnemyKind,
   MusicMood,
   PuzzlePropKind,

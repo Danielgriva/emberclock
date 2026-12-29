@@ -220,14 +220,15 @@ export const RELICS: readonly RelicData[] = [
     pathAffinity: 'breaker',
     cost: 155,
     accentColor: '#E04F2E',
-    description: 'Your 3rd combo slash unleashes a piercing ember shockwave (150px range, 140% blade damage).',
+    description: '+15% Blade DMG. Your 3rd combo slash unleashes a piercing ember shockwave (150px range, 140% blade damage).',
     lore: 'Strip the governor spring from a kiln hammer and it sings once before shaking the floor apart.',
     passiveEffect: {
       stat: 'damage',
       value: 0.15,
-      summary: '3rd Combo Slash fires 140% Ember Shockwave',
+      summary: '+15% Blade DMG & 3rd Combo Slash 140% Ember Shockwave',
     },
     modifiers: {
+      bladeDamageMult: 0.15,
       comboShockwaveDamageMult: 1.4,
       comboShockwaveRange: 150,
     },

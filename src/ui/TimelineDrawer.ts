@@ -85,7 +85,7 @@ export class TimelineDrawer {
 
     const eyebrow = document.createElement('span');
     eyebrow.className = 'ec-modal__eyebrow';
-    eyebrow.textContent = 'SEVEN ERAS OF AETHEL-VANE • CAUSALITY MAP';
+    eyebrow.textContent = 'SEVEN ERAS • CAUSALITY MAP';
 
     const title = document.createElement('h2');
     title.className = 'ec-modal__title';
@@ -105,7 +105,7 @@ export class TimelineDrawer {
     closeBtn.type = 'button';
     closeBtn.id = 'btn-timeline-close';
     closeBtn.className = 'ec-btn ec-btn--sm';
-    closeBtn.textContent = 'Close [Esc]';
+    closeBtn.innerHTML = 'Close<span class="kbd-hint"> [Esc]</span>';
     closeBtn.addEventListener('click', () => {
       audioEngine.playSfx('ui_close', 0.6);
       this.callbacks.onClose();
@@ -477,6 +477,17 @@ export class TimelineDrawer {
     }
   }
 
+  private scrollSelectedNodeIntoView(): void {
+    const node = TIMELINE_NODE_BY_ID[this.selectedNodeId] ?? TIMELINE_NODES[0];
+    if (!node) return;
+    const targetX = node.x * TRACK_BASE_WIDTH * this.zoom;
+    const targetY = (68 + 10 + node.y * TRACK_HEIGHT) * this.zoom;
+    const desiredLeft = Math.max(0, targetX - this.scrollEl.clientWidth * 0.45);
+    const desiredTop = Math.max(0, targetY - this.scrollEl.clientHeight * 0.45);
+    this.scrollEl.scrollLeft = desiredLeft;
+    this.scrollEl.scrollTop = desiredTop;
+  }
+
   public mount(container: HTMLElement): void {
     container.appendChild(this.backdrop);
   }
@@ -487,6 +498,9 @@ export class TimelineDrawer {
     this.renderInspector();
     this.backdrop.classList.remove('is-hidden');
     audioEngine.playSfx('ui_open', 0.6);
+    requestAnimationFrame(() => {
+      this.scrollSelectedNodeIntoView();
+    });
   }
 
   public close(): void {

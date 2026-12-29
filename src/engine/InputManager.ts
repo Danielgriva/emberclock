@@ -12,6 +12,7 @@ export type BufferedAction =
 export type InstantAction =
   | 'overdrive'
   | 'timeline'
+  | 'forge'
   | 'codex'
   | 'pause'
   | 'choice1'
@@ -54,7 +55,7 @@ const DEFAULT_BUFFER_WINDOW_MS = 140;
 const DEFAULT_GAMEPAD_DEADZONE = 0.18;
 const DEFAULT_TOUCH_DEADZONE = 0.12;
 const TOUCH_AIM_MOVE_THRESHOLD = 0.15;
-const SYNTHETIC_MOUSE_GUARD_MS = 650;
+const SYNTHETIC_MOUSE_GUARD_MS = 1000;
 
 const PREVENT_DEFAULT_CODES = new Set<string>([
   'Space',
@@ -79,8 +80,10 @@ const KEY_TO_BUFFERED_ACTION: Readonly<Record<string, BufferedAction>> = {
 const KEY_TO_INSTANT_ACTION: Readonly<Record<string, InstantAction>> = {
   KeyR: 'overdrive',
   KeyT: 'timeline',
-  Tab: 'codex',
+  Tab: 'forge',
+  KeyC: 'codex',
   Escape: 'pause',
+  KeyP: 'pause',
   Digit1: 'choice1',
   Digit2: 'choice2',
   Digit3: 'choice3',
@@ -167,6 +170,10 @@ export class InputManager {
   private lastAimAngle = 0;
 
   private attackHoldStartMs: number | null = null;
+  private lastReleasedAttackHoldMs = 0;
+  private rewindHoldStartMs: number | null = null;
+  private modalBlocking = false;
+  private ignoreCanvasMouse = false;
   private currentNowMs = nowTimestampMs();
 
   // Virtual touch tracking (multi-touch safe)
@@ -192,6 +199,7 @@ export class InputManager {
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseUpBound: (e: MouseEvent) => void;
+  private readonly onTouchStartBound: () => void;
   private readonly onContextMenuBound: (e: MouseEvent) => void;
   private readonly onBlurBound: () => void;
   private readonly onVisibilityChangeBound: () => void;
@@ -206,6 +214,10 @@ export class InputManager {
     this.onMouseMoveBound = (e) => this.handleMouseMove(e);
     this.onMouseDownBound = (e) => this.handleMouseDown(e);
     this.onMouseUpBound = (e) => this.handleMouseUp(e);
+    this.onTouchStartBound = () => {
+      this.lastTouchEventMs = nowTimestampMs();
+      this.touchActive = true;
+    };
     this.onContextMenuBound = (e) => {
       e.preventDefault();
     };
@@ -231,6 +243,7 @@ export class InputManager {
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('mouseup', this.onMouseUpBound);
     window.addEventListener('blur', this.onBlurBound);
+    window.addEventListener('touchstart', this.onTouchStartBound, { passive: true });
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
@@ -254,6 +267,7 @@ export class InputManager {
       window.removeEventListener('keyup', this.onKeyUpBound);
       window.removeEventListener('mouseup', this.onMouseUpBound);
       window.removeEventListener('blur', this.onBlurBound);
+      window.removeEventListener('touchstart', this.onTouchStartBound);
     }
 
     if (typeof document !== 'undefined') {
@@ -289,6 +303,36 @@ export class InputManager {
    */
   public isTouchActive(): boolean {
     return this.touchActive;
+  }
+
+  public setTouchActive(active: boolean): void {
+    this.touchActive = active;
+    if (active) {
+      this.lastTouchEventMs = nowTimestampMs();
+    }
+  }
+
+  /**
+   * When true, prevents `preventDefault()` on Tab/Space/Arrow keys and suppresses
+   * combat action buffering so accessible modal/menu keyboard navigation works cleanly.
+   */
+  public setModalBlocking(blocked: boolean): void {
+    this.modalBlocking = blocked;
+    if (blocked) {
+      this.actionBuffer.clear();
+    }
+  }
+
+  public isModalBlocking(): boolean {
+    return this.modalBlocking;
+  }
+
+  /**
+   * When true, suppresses synthetic or stray mouse events targeting the game canvas
+   * (useful on iOS Safari when virtual touch rig is active).
+   */
+  public setIgnoreCanvasMouse(ignore: boolean): void {
+    this.ignoreCanvasMouse = ignore;
   }
 
   /**
@@ -379,11 +423,17 @@ export class InputManager {
         if (action === 'attack' && this.attackHoldStartMs === null) {
           this.attackHoldStartMs = nowMs;
         }
+        if (action === 'rewind' && this.rewindHoldStartMs === null) {
+          this.rewindHoldStartMs = nowMs;
+        }
       }
     } else {
       this.activeTouchActions.delete(action);
       if (action === 'attack' && !this.isActionHeld('attack')) {
-        this.attackHoldStartMs = null;
+        this.recordAttackRelease(nowMs);
+      }
+      if (action === 'rewind' && !this.isActionHeld('rewind')) {
+        this.rewindHoldStartMs = null;
       }
     }
   }
@@ -398,6 +448,9 @@ export class InputManager {
     this.activeTouchActions.clear();
     if (!this.isActionHeld('attack')) {
       this.attackHoldStartMs = null;
+    }
+    if (!this.isActionHeld('rewind')) {
+      this.rewindHoldStartMs = null;
     }
   }
 
@@ -416,6 +469,7 @@ export class InputManager {
    */
   public endFrame(): void {
     this.justPressed.clear();
+    this.lastReleasedAttackHoldMs = 0;
   }
 
   /**
@@ -429,6 +483,8 @@ export class InputManager {
     this.justPressed.clear();
     this.clearTouchInputs();
     this.attackHoldStartMs = null;
+    this.lastReleasedAttackHoldMs = 0;
+    this.rewindHoldStartMs = null;
     this.gamepadMove = { x: 0, y: 0 };
     this.gamepadAim = { x: 0, y: 0 };
     this.gamepadAimActive = false;
@@ -619,10 +675,12 @@ export class InputManager {
         return this.keysDown.has('KeyR');
       case 'timeline':
         return this.keysDown.has('KeyT');
-      case 'codex':
+      case 'forge':
         return this.keysDown.has('Tab');
+      case 'codex':
+        return this.keysDown.has('KeyC');
       case 'pause':
-        return this.keysDown.has('Escape');
+        return this.keysDown.has('Escape') || this.keysDown.has('KeyP');
       case 'choice1':
         return this.keysDown.has('Digit1');
       case 'choice2':
@@ -647,6 +705,25 @@ export class InputManager {
   }
 
   /**
+   * Consumes and returns the hold duration (ms) recorded when the attack button was released this frame.
+   */
+  public consumeAttackReleaseHoldMs(): number {
+    const held = this.lastReleasedAttackHoldMs;
+    this.lastReleasedAttackHoldMs = 0;
+    return held;
+  }
+
+  /**
+   * Returns how long the rewind/echo input has been continuously held (ms), for placing an Echo Anchor.
+   */
+  public getRewindHoldDurationMs(nowMs: number = this.currentNowMs): number {
+    if (this.rewindHoldStartMs === null || !this.isActionHeld('rewind')) {
+      return 0;
+    }
+    return Math.max(0, nowMs - this.rewindHoldStartMs);
+  }
+
+  /**
    * Helper to retrieve the dialogue choice index (0, 1, or 2) pressed this frame, or -1 if none.
    */
   public getDialogueChoiceJustPressed(): 0 | 1 | 2 | -1 {
@@ -668,10 +745,13 @@ export class InputManager {
     this.triggerActionForKeyCode(code, nowMs);
   }
 
-  public simulateKeyUp(code: string): void {
+  public simulateKeyUp(code: string, nowMs: number = this.currentNowMs): void {
     this.keysDown.delete(code);
     if (!this.isActionHeld('attack')) {
-      this.attackHoldStartMs = null;
+      this.recordAttackRelease(nowMs);
+    }
+    if (!this.isActionHeld('rewind')) {
+      this.rewindHoldStartMs = null;
     }
   }
 
@@ -687,6 +767,7 @@ export class InputManager {
     this.touchActive = false;
     if (this.mouseButtonsDown.has(button)) return;
     this.mouseButtonsDown.add(button);
+    if (this.modalBlocking) return;
     if (button === 0) {
       this.recordBufferedAction('attack', nowMs);
       if (this.attackHoldStartMs === null) {
@@ -697,10 +778,10 @@ export class InputManager {
     }
   }
 
-  public simulatePointerUp(button: number): void {
+  public simulatePointerUp(button: number, nowMs: number = this.currentNowMs): void {
     this.mouseButtonsDown.delete(button);
     if (button === 0 && !this.isActionHeld('attack')) {
-      this.attackHoldStartMs = null;
+      this.recordAttackRelease(nowMs);
     }
   }
 
@@ -708,7 +789,20 @@ export class InputManager {
   // Internal DOM & Gamepad Handlers
   // =========================================================================
 
+  private recordAttackRelease(nowMs: number): void {
+    if (this.attackHoldStartMs !== null) {
+      this.lastReleasedAttackHoldMs = Math.max(
+        this.lastReleasedAttackHoldMs,
+        Math.max(0, nowMs - this.attackHoldStartMs),
+      );
+      this.attackHoldStartMs = null;
+    }
+  }
+
   private isSyntheticTouchMouseEvent(e: MouseEvent): boolean {
+    if (this.ignoreCanvasMouse && this.canvas !== null && e.target === this.canvas) {
+      return true;
+    }
     const cap = (e as TouchCapableMouseEvent).sourceCapabilities;
     if (cap?.firesTouchEvents) {
       return true;
@@ -730,7 +824,7 @@ export class InputManager {
       return;
     }
 
-    if (PREVENT_DEFAULT_CODES.has(e.code)) {
+    if (!this.modalBlocking && PREVENT_DEFAULT_CODES.has(e.code)) {
       e.preventDefault();
     }
 
@@ -748,8 +842,13 @@ export class InputManager {
 
   private handleKeyUp(e: KeyboardEvent): void {
     this.keysDown.delete(e.code);
+    const nowMs = nowTimestampMs();
+    this.currentNowMs = nowMs;
     if (!this.isActionHeld('attack')) {
-      this.attackHoldStartMs = null;
+      this.recordAttackRelease(nowMs);
+    }
+    if (!this.isActionHeld('rewind')) {
+      this.rewindHoldStartMs = null;
     }
   }
 
@@ -791,9 +890,13 @@ export class InputManager {
   private triggerActionForKeyCode(code: string, nowMs: number): void {
     const buffered = KEY_TO_BUFFERED_ACTION[code];
     if (buffered) {
+      if (this.modalBlocking) return;
       this.recordBufferedAction(buffered, nowMs);
       if (buffered === 'attack' && this.attackHoldStartMs === null) {
         this.attackHoldStartMs = nowMs;
+      }
+      if (buffered === 'rewind' && this.rewindHoldStartMs === null) {
+        this.rewindHoldStartMs = nowMs;
       }
       return;
     }
@@ -887,18 +990,20 @@ export class InputManager {
       this.gamepadAimActive = false;
     }
 
-    // Standard Gamepad button map
+    // Standard Gamepad button map (aligned with Settings & Overdrive/Timeline support)
     const buttonMap: ReadonlyArray<{ idx: number; action: InputAction; buffered: boolean }> = [
-      { idx: 0, action: 'dash', buffered: true },      // A / Cross
-      { idx: 1, action: 'interact', buffered: true },  // B / Circle
-      { idx: 2, action: 'attack', buffered: true },    // X / Square
-      { idx: 3, action: 'parry', buffered: true },     // Y / Triangle
-      { idx: 4, action: 'stasis', buffered: true },    // LB
-      { idx: 5, action: 'rewind', buffered: true },    // RB
-      { idx: 6, action: 'parry', buffered: true },     // LT
-      { idx: 7, action: 'attack', buffered: true },    // RT
-      { idx: 8, action: 'codex', buffered: false },    // Back / Share
-      { idx: 9, action: 'pause', buffered: false },    // Start / Options
+      { idx: 0, action: 'dash', buffered: true },       // A / Cross
+      { idx: 1, action: 'parry', buffered: true },      // B / Circle
+      { idx: 2, action: 'attack', buffered: true },     // X / Square
+      { idx: 3, action: 'interact', buffered: true },   // Y / Triangle
+      { idx: 4, action: 'stasis', buffered: true },     // LB
+      { idx: 5, action: 'rewind', buffered: true },     // RB
+      { idx: 6, action: 'parry', buffered: true },      // LT
+      { idx: 7, action: 'attack', buffered: true },     // RT
+      { idx: 8, action: 'timeline', buffered: false },  // Back / Select -> Timeline
+      { idx: 9, action: 'pause', buffered: false },     // Start / Options -> Pause
+      { idx: 10, action: 'overdrive', buffered: false }, // L3 -> Chrono Overdrive
+      { idx: 11, action: 'overdrive', buffered: false }, // R3 -> Chrono Overdrive
     ];
 
     for (let i = 0; i < buttonMap.length; i++) {
@@ -913,9 +1018,14 @@ export class InputManager {
 
       if (pressed && !wasPressed) {
         if (buffered) {
-          this.recordBufferedAction(action as BufferedAction, nowMs);
-          if (action === 'attack' && this.attackHoldStartMs === null) {
-            this.attackHoldStartMs = nowMs;
+          if (!this.modalBlocking) {
+            this.recordBufferedAction(action as BufferedAction, nowMs);
+            if (action === 'attack' && this.attackHoldStartMs === null) {
+              this.attackHoldStartMs = nowMs;
+            }
+            if (action === 'rewind' && this.rewindHoldStartMs === null) {
+              this.rewindHoldStartMs = nowMs;
+            }
           }
         } else {
           this.justPressed.add(action);
@@ -926,7 +1036,10 @@ export class InputManager {
     }
 
     if (!this.isActionHeld('attack')) {
-      this.attackHoldStartMs = null;
+      this.recordAttackRelease(nowMs);
+    }
+    if (!this.isActionHeld('rewind')) {
+      this.rewindHoldStartMs = null;
     }
   }
 }

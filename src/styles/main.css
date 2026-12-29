@@ -622,9 +622,10 @@ select:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: 4px var(--space-3);
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   color: var(--ink-parchment);
 }
 
@@ -940,10 +941,13 @@ select:focus-visible,
 
 .hud-combo {
   display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 4px 14px;
-  background: rgba(29, 25, 22, 0.9);
+  align-items: center;
+  align-self: center;
+  width: auto;
+  max-width: fit-content;
+  gap: 7px;
+  padding: 3px 12px;
+  background: rgba(29, 25, 22, 0.92);
   border: 1px solid var(--border-brass);
   border-radius: var(--radius-xs);
   opacity: 0;
@@ -960,9 +964,39 @@ select:focus-visible,
   animation: ecComboPulse 220ms var(--ease-clock);
 }
 
+.hud-combo__rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 5px;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: #14110f;
+  background: var(--brass-bright);
+  border-radius: var(--radius-xs);
+  line-height: 1;
+}
+
+.hud-combo[data-rank='SSS'] .hud-combo__rank {
+  background: var(--ember-bright);
+  color: var(--ink-ivory);
+}
+
+.hud-combo[data-rank='S'] .hud-combo__rank,
+.hud-combo[data-rank='A'] .hud-combo__rank {
+  background: var(--brass-bright);
+}
+
+.hud-combo[data-rank='B'] .hud-combo__rank {
+  background: var(--verdigris-bright);
+}
+
 .hud-combo__count {
   font-family: var(--font-display);
-  font-size: 1.35rem;
+  font-size: 1.2rem;
   font-weight: 800;
   color: var(--brass-bright);
   line-height: 1;
@@ -970,8 +1004,8 @@ select:focus-visible,
 
 .hud-combo__label {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.12em;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ember-bright);
 }
@@ -1163,25 +1197,32 @@ select:focus-visible,
 
 .hud-minimap-bezel {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   width: 174px;
-  height: 112px;
+  padding-bottom: 18px;
+  min-height: 132px;
   border: 1px solid var(--border-brass);
   border-radius: var(--radius-xs);
-  background: rgba(14, 11, 9, 0.22);
+  background: rgba(14, 11, 9, 0.28);
   box-shadow: inset 0 0 0 1px rgba(240, 196, 93, 0.08), var(--shadow-card);
   pointer-events: none;
 }
 
 .hud-minimap-bezel__label {
   position: absolute;
-  left: 6px;
-  bottom: 4px;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  text-align: center;
   font-family: var(--font-mono);
   font-size: 0.62rem;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--brass-primary);
-  opacity: 0.85;
+  opacity: 0.92;
+  pointer-events: none;
 }
 
 /* Bottom Combat Controls & Ability Hotbar */
@@ -1460,18 +1501,22 @@ select:focus-visible,
   flex-direction: column;
   justify-content: flex-end;
   padding: var(--space-6);
+  overflow: hidden;
   background: linear-gradient(180deg, rgba(14, 11, 9, 0.18) 0%, rgba(14, 11, 9, 0.62) 56%, rgba(14, 11, 9, 0.92) 100%);
   animation: ecFadeIn var(--dur-med) var(--ease-clock);
 }
 
 .dialogue-stage {
   position: relative;
-  width: min(1040px, 100%);
+  width: 100%;
+  max-width: min(1040px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px - var(--safe-top) - var(--safe-bottom));
   margin: 0 auto;
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 220px minmax(0, 1fr);
   align-items: end;
   gap: var(--space-5);
+  min-width: 0;
 }
 
 .dialogue-portrait-frame {
@@ -1486,6 +1531,7 @@ select:focus-visible,
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .dialogue-portrait-frame__img {
@@ -1522,6 +1568,15 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  width: 100%;
+  max-width: min(800px, calc(100vw - 20px));
+  max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   padding: 20px 26px 18px;
   background-color: var(--bg-obsidian-panel);
   background-image: var(--grain-texture);
@@ -1536,16 +1591,19 @@ select:focus-visible,
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  gap: 4px var(--space-3);
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border-brass-subtle);
+  min-width: 0;
 }
 
 .dialogue-box__speaker {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .dialogue-box__name {
@@ -1567,17 +1625,20 @@ select:focus-visible,
 .dialogue-box__scene-title {
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--brass-primary);
+  overflow-wrap: break-word;
+  max-width: 100%;
 }
 
 .dialogue-box__text {
-  min-height: 76px;
+  min-height: 60px;
   font-size: 1.03rem;
   line-height: 1.62;
   color: var(--ink-ivory);
   user-select: text;
+  overflow-wrap: break-word;
 }
 
 .dialogue-choices {
@@ -1585,14 +1646,18 @@ select:focus-visible,
   flex-direction: column;
   gap: 8px;
   margin-top: 4px;
+  min-width: 0;
 }
 
 .dialogue-choice-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 11px 14px;
   text-align: left;
   background: var(--bg-obsidian-elevated);
@@ -1626,6 +1691,8 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .dialogue-choice-btn__label {
@@ -1633,18 +1700,22 @@ select:focus-visible,
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--ink-ivory);
+  overflow-wrap: break-word;
 }
 
 .dialogue-choice-btn__preview {
   font-size: var(--text-xs);
   color: var(--ink-parchment);
+  overflow-wrap: break-word;
 }
 
 .dialogue-choice-btn__tags {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
   flex-shrink: 0;
+  max-width: 100%;
 }
 
 .dialogue-box__footer {
@@ -2914,10 +2985,10 @@ select:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 8px 16px;
+  min-height: 44px;
+  padding: 10px 16px;
   font-family: var(--font-display);
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -2971,12 +3042,16 @@ select:focus-visible,
   border-color: rgba(244, 236, 216, 0.18);
 }
 
+.touch-btn.is-cooldown .touch-btn__icon {
+  opacity: 0.14;
+}
+
 .touch-btn.is-active {
   border-color: var(--verdigris-bright);
   background: radial-gradient(circle at 35% 30%, rgba(46, 158, 143, 0.56) 0%, rgba(20, 17, 15, 0.9) 100%);
 }
 
-/* Ergonomic Curved Radial Layout Around Primary Slash */
+/* Ergonomic Curved Radial Layout Around Primary Slash (all >= 46px, labels >= 10px, zero scale()) */
 .touch-btn--attack {
   right: 4px;
   bottom: 4px;
@@ -3070,29 +3145,35 @@ select:focus-visible,
   font-size: 1.05rem;
   line-height: 1;
   z-index: 1;
+  transition: opacity var(--dur-fast) ease;
 }
 
 .touch-btn__label {
   font-family: var(--font-mono);
-  font-size: 0.52rem;
+  font-size: 0.625rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.03em;
   color: var(--ink-parchment);
-  z-index: 1;
+  line-height: 1;
+  z-index: 3;
 }
 
 .touch-btn__cd {
   position: absolute;
-  inset: 0;
-  border-radius: 50%;
+  top: 5px;
+  bottom: 18px;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
-  font-size: 0.82rem;
-  font-weight: 700;
+  font-size: 0.85rem;
+  font-weight: 800;
   color: var(--ink-ivory);
-  background: rgba(14, 11, 9, 0.68);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  background: transparent;
+  pointer-events: none;
   z-index: 2;
 }
 
@@ -3121,6 +3202,21 @@ select:focus-visible,
   opacity: 0.35;
 }
 
+/* Desktop Overdrive Hotbar Dial Accent (D-13) */
+.hud-ability--overdrive .hud-ability__ring-fg {
+  stroke: var(--brass-bright);
+}
+
+.hud-ability--overdrive.is-ready .hud-ability__dial {
+  border-color: var(--brass-bright);
+  background: rgba(217, 155, 38, 0.16);
+}
+
+.hud-ability--overdrive.is-active .hud-ability__dial {
+  border-color: var(--ember-bright);
+  background: rgba(224, 79, 46, 0.22);
+}
+
 @keyframes ecOverdrivePulse {
   0%,
   100% {
@@ -3133,6 +3229,90 @@ select:focus-visible,
   }
 }
 
+/* ==========================================================================
+   12. CHRONO NEXUS MODAL (CLOUDFLARE AGENTS SDK LIVE HUB)
+   ========================================================================== */
+
+.nexus-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  background: linear-gradient(135deg, rgba(217, 155, 38, 0.12) 0%, var(--bg-obsidian-deep) 70%);
+  border: 1px solid var(--border-brass);
+  border-left: 3px solid var(--brass-bright);
+  border-radius: var(--radius-xs);
+}
+
+.nexus-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.nexus-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--bg-obsidian-elevated);
+  border: 1px solid var(--border-brass-subtle);
+  border-radius: var(--radius-xs);
+}
+
+.nexus-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nexus-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.nexus-feed-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: var(--text-xs);
+  color: var(--ink-parchment);
+  background: var(--bg-obsidian-deep);
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius-xs);
+}
+
+.nexus-revision-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: var(--text-xs);
+  background: var(--bg-obsidian-deep);
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius-xs);
+}
+
+.nexus-oracle-output {
+  min-height: 168px;
+  padding: 16px 18px;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--ink-ivory);
+  white-space: pre-wrap;
+  background: var(--bg-obsidian-deep);
+  border: 1px solid var(--border-brass);
+  border-left: 3px solid var(--verdigris-primary);
+  border-radius: var(--radius-xs);
+}
+
 .timeline-header__actions {
   display: flex;
   align-items: center;
@@ -3141,8 +3321,18 @@ select:focus-visible,
 }
 
 /* ==========================================================================
-   TOUCH-ACTIVE MODE OVERRIDES (PHONES & TABLETS)
+   OVERLAY-OPEN & TOUCH-ACTIVE MODE OVERRIDES
    ========================================================================== */
+
+/* D-05 & D-12: Hide toasts and combo badge whenever Dialogue or Modals are open */
+#app.is-overlay-open .toast-container,
+#app.is-overlay-open #hud-combo-badge {
+  display: none !important;
+}
+
+#app.is-touch-active .kbd-hint {
+  display: none !important;
+}
 
 #app.is-touch-active .hud-controls-hint,
 #app.is-touch-active .hud-hotbar,
@@ -3158,7 +3348,7 @@ select:focus-visible,
   display: inline;
 }
 
-/* Position Toasts Above Bottom-Right Touch Action Cluster & Well Below Boss HP Bar */
+/* Compact Toasts Above Bottom-Right Touch Action Cluster & Well Below Boss HP Bar */
 #app.is-touch-active .toast-container {
   top: auto;
   bottom: calc(228px + var(--safe-bottom));
@@ -3166,21 +3356,21 @@ select:focus-visible,
   right: 12px;
   transform: none;
   width: auto;
-  max-width: 366px;
+  max-width: 340px;
   margin: 0 auto;
   flex-direction: column-reverse;
   gap: 6px;
 }
 
 #app.is-touch-active .ec-toast {
-  padding: 7px 10px;
+  padding: 6px 10px;
   gap: 8px;
 }
 
 #app.is-touch-active .ec-toast__emblem {
-  width: 28px;
-  height: 28px;
-  font-size: 0.95rem;
+  width: 26px;
+  height: 26px;
+  font-size: 0.9rem;
 }
 
 #app.is-touch-active .ec-toast__eyebrow {
@@ -3188,11 +3378,11 @@ select:focus-visible,
 }
 
 #app.is-touch-active .ec-toast__title {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
 }
 
 #app.is-touch-active .ec-toast__desc {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   line-height: 1.3;
 }
 
@@ -3217,11 +3407,9 @@ select:focus-visible,
     grid-template-columns: 240px 1fr;
   }
 
-  .endings-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-grid {
+  .endings-grid,
+  .settings-grid,
+  .nexus-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -3250,9 +3438,9 @@ select:focus-visible,
     border-right: none;
     box-shadow: none;
     padding:
-      calc(16px + var(--safe-top))
+      calc(14px + var(--safe-top))
       calc(16px + var(--safe-right))
-      calc(16px + var(--safe-bottom))
+      calc(14px + var(--safe-bottom))
       calc(16px + var(--safe-left));
   }
 
@@ -3274,9 +3462,9 @@ select:focus-visible,
   .hud {
     padding:
       calc(6px + var(--safe-top))
-      calc(10px + var(--safe-right))
+      calc(8px + var(--safe-right))
       calc(8px + var(--safe-bottom))
-      calc(10px + var(--safe-left));
+      calc(8px + var(--safe-left));
     overflow: hidden;
   }
 
@@ -3329,9 +3517,11 @@ select:focus-visible,
     gap: 4px;
   }
 
-  .hud-action-btn {
-    min-width: 36px;
-    min-height: 36px;
+  /* D-09: >= 44x44px Mobile Tap Targets */
+  .hud-action-btn,
+  .hud-action-btn--icon-only {
+    min-width: 44px;
+    min-height: 44px;
     padding: 6px 8px;
     justify-content: center;
   }
@@ -3341,7 +3531,11 @@ select:focus-visible,
   }
 
   .hud-action-btn__icon {
-    display: inline;
+    display: inline !important;
+  }
+
+  .hud-action-btn--desktop-only {
+    display: none !important;
   }
 
   .hud-center {
@@ -3350,7 +3544,7 @@ select:focus-visible,
     width: 100%;
     max-width: 100%;
     min-width: 0;
-    align-items: stretch;
+    align-items: center;
     gap: 5px;
   }
 
@@ -3415,13 +3609,13 @@ select:focus-visible,
     right: 12px;
     transform: none;
     width: auto;
-    max-width: 366px;
+    max-width: 340px;
     margin: 0 auto;
     flex-direction: column-reverse;
     gap: 6px;
   }
 
-  /* Full-Bleed Responsive Mobile Modals */
+  /* Full-Bleed Responsive Mobile Modals with >= 44px Controls (D-09) */
   .ec-modal-backdrop {
     padding: 0;
   }
@@ -3452,9 +3646,16 @@ select:focus-visible,
     flex: 1 1 160px;
   }
 
+  .ec-modal__header .ec-btn,
+  .ec-btn--sm,
+  .ec-btn--icon,
+  select.ec-input {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .ec-modal__header .ec-btn {
-    min-height: 38px;
-    padding: 6px 12px;
+    padding: 8px 12px;
     white-space: nowrap;
     flex-shrink: 0;
   }
@@ -3478,9 +3679,64 @@ select:focus-visible,
   }
 
   .ec-tab {
+    min-height: 44px;
     padding: 10px 12px;
     font-size: 0.76rem;
     white-space: nowrap;
+  }
+
+  /* D-09: 44x44px Mobile Settings Checkboxes & Sliders */
+  .setting-row {
+    min-height: 44px;
+  }
+
+  .setting-slider {
+    height: 44px;
+  }
+
+  .setting-row input[type='checkbox'] {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    width: 44px !important;
+    height: 44px !important;
+    margin: 0;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .setting-row input[type='checkbox']::before {
+    content: '';
+    position: absolute;
+    left: 11px;
+    top: 11px;
+    width: 22px;
+    height: 22px;
+    background: var(--bg-obsidian-deep);
+    border: 2px solid var(--border-brass-strong);
+    border-radius: var(--radius-xs);
+  }
+
+  .setting-row input[type='checkbox']:checked::before {
+    background: var(--brass-primary);
+    border-color: var(--brass-bright);
+  }
+
+  .setting-row input[type='checkbox']:checked::after {
+    content: '✓';
+    position: absolute;
+    left: 11px;
+    top: 11px;
+    width: 22px;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85rem;
+    font-weight: 800;
+    color: #14110f;
   }
 
   /* Timeline Drawer Mobile Stack: Graph Top + Compact Bottom Inspector with Sticky Jump */
@@ -3520,42 +3776,54 @@ select:focus-visible,
     min-height: 44px;
   }
 
-  /* Mobile Dialogue Overlay */
+  /* D-03: Mobile Dialogue Overlay Strictly Within Viewport */
   .dialogue-overlay {
     padding:
-      calc(12px + var(--safe-top))
-      calc(12px + var(--safe-right))
-      calc(14px + var(--safe-bottom))
-      calc(12px + var(--safe-left));
+      calc(10px + var(--safe-top))
+      calc(10px + var(--safe-right))
+      calc(12px + var(--safe-bottom))
+      calc(10px + var(--safe-left));
   }
 
   .dialogue-stage {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
+    width: 100%;
+    max-width: calc(100vw - 20px);
   }
 
   .dialogue-portrait-frame {
-    width: 72px;
-    height: 84px;
+    width: 68px;
+    height: 78px;
   }
 
   .dialogue-box {
-    padding: 14px 16px 12px;
-    gap: 10px;
+    width: 100%;
+    max-width: calc(100vw - 20px);
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .dialogue-box__name {
+    font-size: 1rem;
   }
 
   .dialogue-box__text {
-    min-height: 58px;
-    font-size: 0.94rem;
-    line-height: 1.5;
+    min-height: 48px;
+    font-size: 0.9rem;
+    line-height: 1.48;
   }
 
   .dialogue-choice-btn {
     min-height: 46px;
-    padding: 10px 12px;
+    padding: 9px 11px;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
+    gap: 5px;
+  }
+
+  .dialogue-choice-btn__label {
+    font-size: 0.88rem;
   }
 
   /* Bestiary, Forge, Leaderboard, Save Slots Mobile Reflow */
@@ -3610,7 +3878,7 @@ select:focus-visible,
   }
 }
 
-/* Narrow Portrait Phones (<= 600px): Zero Horizontal Overflow 3x2 Icon HUD + Compact Headers */
+/* Narrow Portrait Phones (<= 600px): Zero Horizontal Overflow 3x2 44x44px Icon HUD + Zero Move-Zone Overlap */
 @media (max-width: 600px) {
   .hud {
     padding:
@@ -3633,23 +3901,23 @@ select:focus-visible,
   }
 
   .hud-right {
-    max-width: 120px;
+    max-width: 142px;
   }
 
-  /* Compact 3x2 Icon-Only Action Grid (116px total width) */
+  /* D-09: Compact 3x2 Icon-Only 44x44px Action Grid (140px total width, leaving ~224px for Vitals) */
   .hud-actions {
     display: grid;
-    grid-template-columns: repeat(3, 36px);
+    grid-template-columns: repeat(3, 44px);
     gap: 4px;
     align-content: start;
   }
 
   .hud-action-btn,
   .hud-action-btn--icon-only {
-    width: 36px;
-    min-width: 36px;
-    height: 34px;
-    min-height: 34px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
     padding: 0;
     justify-content: center;
   }
@@ -3659,7 +3927,7 @@ select:focus-visible,
   }
 
   .hud-action-btn__icon {
-    display: inline;
+    display: inline !important;
   }
 
   .hud-center {
@@ -3667,7 +3935,7 @@ select:focus-visible,
     width: 100%;
     max-width: 100%;
     min-width: 0;
-    align-items: stretch;
+    align-items: center;
   }
 
   .hud-objective-bar,
@@ -3679,7 +3947,17 @@ select:focus-visible,
     box-sizing: border-box;
   }
 
-  /* Timeline & Modal Header Fit Strictly Inside 390px Portrait */
+  .hud-timer {
+    border-left: none;
+    padding-left: 0;
+  }
+
+  /* D-08: Strictly Below Portrait Top HUD + Boss HP Bar (0px^2 overlap) */
+  .touch-move-zone {
+    top: clamp(296px, 44%, 420px);
+  }
+
+  /* Timeline & Modal Header Fit Strictly Inside 390px Portrait (D-15) */
   .ec-modal__header,
   .timeline-header {
     padding:
@@ -3694,21 +3972,20 @@ select:focus-visible,
 
   .ec-modal__title-wrap {
     min-width: 0;
-    flex: 1 1 160px;
+    flex: 1 1 150px;
   }
 
   .ec-modal__eyebrow {
     font-size: 0.6rem;
     letter-spacing: 0.08em;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .timeline-header h2,
   .ec-modal__title {
     font-size: 1.02rem;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
   }
 
   .timeline-header__actions {
@@ -3724,19 +4001,14 @@ select:focus-visible,
 
   .ec-modal__header .ec-btn,
   #btn-timeline-close {
-    padding: 6px 10px;
-    min-height: 36px;
-    font-size: 0.72rem;
+    padding: 6px 12px;
+    min-height: 44px;
+    font-size: 0.75rem;
     white-space: nowrap;
   }
 
   .title-menu-btn__meta {
     display: none;
-  }
-
-  .touch-action-pad {
-    transform: scale(0.94);
-    transform-origin: bottom right;
   }
 }
 
@@ -3754,30 +4026,30 @@ select:focus-visible,
   .title-screen__ledger {
     border-right: none;
     padding:
-      calc(10px + var(--safe-top))
+      calc(8px + var(--safe-top))
       calc(18px + var(--safe-right))
-      calc(10px + var(--safe-bottom))
+      calc(8px + var(--safe-bottom))
       calc(18px + var(--safe-left));
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
 
   .title-screen__brand {
-    gap: 3px;
+    gap: 2px;
   }
 
   .title-screen__crest {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
 
   .title-screen__heading {
-    font-size: 1.55rem;
+    font-size: 1.48rem;
     letter-spacing: 0.1em;
   }
 
   .title-screen__subtitle {
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     padding-bottom: 4px;
   }
 
@@ -3788,14 +4060,14 @@ select:focus-visible,
   .title-screen__nav {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: 6px;
-    margin: 4px 0;
+    gap: 5px;
+    margin: 2px 0;
   }
 
   .title-menu-btn {
-    min-height: 38px;
-    padding: 7px 12px;
-    font-size: 0.78rem;
+    min-height: 40px;
+    padding: 6px 12px;
+    font-size: 0.76rem;
   }
 
   .title-menu-btn__meta {
@@ -3803,10 +4075,10 @@ select:focus-visible,
   }
 
   .title-screen__footer {
-    padding-top: 6px;
+    padding-top: 4px;
   }
 
-  /* Compact Landscape Combat HUD */
+  /* Compact Landscape Combat HUD with >= 44px Buttons & Visible Mute Icon (D-06, D-09) */
   .hud {
     padding:
       calc(6px + var(--safe-top))
@@ -3816,7 +4088,7 @@ select:focus-visible,
   }
 
   .hud__top {
-    grid-template-columns: minmax(195px, 235px) 1fr auto;
+    grid-template-columns: minmax(185px, 224px) minmax(0, 1fr) auto;
     grid-template-areas: none;
     gap: 8px;
   }
@@ -3833,22 +4105,50 @@ select:focus-visible,
   }
 
   .hud-relics-strip,
-  .hud-minimap-bezel {
-    display: none;
+  .hud-minimap-bezel,
+  .hud-action-btn--desktop-only {
+    display: none !important;
   }
 
-  .hud-action-btn {
-    min-height: 34px;
-    padding: 4px 8px;
+  .hud-actions {
+    gap: 4px;
   }
 
+  .hud-action-btn,
+  .hud-action-btn--icon-only {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 8px;
+    justify-content: center;
+  }
+
+  .hud-action-btn__key,
   .hud-action-btn__label {
-    display: none;
+    display: none !important;
+  }
+
+  /* D-06: ALWAYS show icon when label is hidden so Mute is NEVER blank in landscape no-touch */
+  .hud-action-btn__icon {
+    display: inline !important;
   }
 
   .hud-objective-bar {
     padding: 4px 10px;
-    max-width: min(300px, 34vw);
+    max-width: min(280px, 32vw);
+  }
+
+  /* D-17: Prevent orphaned pipe on wrapped landscape objective bar */
+  .hud-chapter-row {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .hud-chapter-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 165px;
+    font-size: 0.72rem;
   }
 
   .hud-objective-text {
@@ -3856,13 +4156,45 @@ select:focus-visible,
   }
 
   .hud-boss {
-    width: min(360px, 44vw);
+    width: min(350px, 42vw);
     padding: 5px 10px;
   }
 
   .hud-boss__portrait {
     width: 30px;
     height: 30px;
+  }
+
+  /* D-16: Compact Landscape No-Touch Desktop Hotbar (~56px) */
+  .hud-controls-hint {
+    display: none !important;
+  }
+
+  .hud__bottom {
+    bottom: calc(6px + var(--safe-bottom));
+  }
+
+  .hud-hotbar {
+    padding: 4px 8px;
+    gap: 6px;
+  }
+
+  .hud-ability {
+    width: 48px;
+    gap: 2px;
+  }
+
+  .hud-ability__dial {
+    width: 36px;
+    height: 36px;
+  }
+
+  .hud-ability__meta .ec-keycap {
+    display: none;
+  }
+
+  .hud-ability__name {
+    font-size: 0.625rem;
   }
 
   /* Landscape Toast Corridor: Bottom-Center Between Joystick & Action Cluster */
@@ -3873,54 +4205,130 @@ select:focus-visible,
     left: 50%;
     right: auto;
     transform: translateX(-50%);
-    width: min(290px, 38vw);
-    max-width: 290px;
+    width: min(280px, 36vw);
+    max-width: 280px;
     margin: 0;
     flex-direction: column-reverse;
     gap: 5px;
   }
 
-  /* Compact Touch Rig for Landscape 390px Height */
+  /* D-08 & D-10: Unscaled Landscape Touch Rig (zero transform: scale; all >= 46px; labels >= 10px) */
   .touch-move-zone {
-    top: calc(74px + var(--safe-top));
+    top: 128px;
   }
 
   .touch-joystick-guide {
-    width: 92px;
-    height: 92px;
-    left: calc(16px + var(--safe-left));
-    bottom: calc(14px + var(--safe-bottom));
+    width: 90px;
+    height: 90px;
+    left: calc(14px + var(--safe-left));
+    bottom: calc(12px + var(--safe-bottom));
   }
 
   .touch-action-cluster {
     right: calc(10px + var(--safe-right));
     bottom: calc(8px + var(--safe-bottom));
+    gap: 6px;
   }
 
   .touch-action-pad {
-    transform: scale(0.84);
-    transform-origin: bottom right;
+    width: 204px;
+    height: 186px;
+    transform: none;
   }
 
-  /* Compact Landscape Dialogue */
+  .touch-btn--attack {
+    width: 68px;
+    height: 68px;
+    right: 2px;
+    bottom: 2px;
+  }
+
+  .touch-btn--dash {
+    width: 52px;
+    height: 52px;
+    right: 82px;
+    bottom: 4px;
+  }
+
+  .touch-btn--parry {
+    width: 52px;
+    height: 52px;
+    right: 76px;
+    bottom: 66px;
+  }
+
+  .touch-btn--stasis {
+    width: 52px;
+    height: 52px;
+    right: 138px;
+    bottom: 58px;
+  }
+
+  .touch-btn--rewind {
+    width: 52px;
+    height: 52px;
+    right: 10px;
+    bottom: 80px;
+  }
+
+  .touch-btn--overdrive {
+    width: 46px;
+    height: 46px;
+    right: 74px;
+    bottom: 130px;
+  }
+
+  /* D-04: Compact Scrollable Landscape Dialogue (Zero Top Clipping!) */
+  .dialogue-overlay {
+    padding:
+      calc(8px + var(--safe-top))
+      calc(12px + var(--safe-right))
+      calc(8px + var(--safe-bottom))
+      calc(12px + var(--safe-left));
+    justify-content: center;
+  }
+
   .dialogue-stage {
-    grid-template-columns: 96px 1fr;
-    gap: 12px;
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
   }
 
   .dialogue-portrait-frame {
-    width: 96px;
-    height: 112px;
+    width: 76px;
+    height: 92px;
   }
 
   .dialogue-box {
     padding: 10px 14px;
     gap: 6px;
+    max-height: calc(100dvh - 16px - var(--safe-top) - var(--safe-bottom));
+    overflow-y: auto;
+  }
+
+  .dialogue-box__name {
+    font-size: 0.96rem;
   }
 
   .dialogue-box__text {
+    min-height: 36px;
+    font-size: 0.86rem;
+    line-height: 1.42;
+  }
+
+  .dialogue-choices {
+    gap: 5px;
+  }
+
+  .dialogue-choice-btn {
     min-height: 44px;
-    font-size: 0.9rem;
+    padding: 6px 10px;
+    gap: 8px;
+  }
+
+  .dialogue-choice-btn__label {
+    font-size: 0.84rem;
   }
 
   .chapter-banner {
@@ -3932,5 +4340,6 @@ select:focus-visible,
     padding: 12px 20px;
   }
 }
+
 
 

@@ -192,6 +192,8 @@ export const STASIS_DEFAULT_DAMAGE_MULT = 1.25;
 export const STASIS_SHATTER_AOE_RADIUS = 115;
 export const STASIS_SHATTER_AOE_RATIO = 0.45;
 export const MAX_ACTIVE_PLAYER_STASIS_FIELDS = 3;
+export const BOSS_STASIS_FACTOR = 0.2;
+export const BOSS_STASIS_TIME_SCALE = 0.35;
 
 function applyDamageToTarget(
   target: { hp: number; shield: number; hitFlashTimer: number },
@@ -230,6 +232,7 @@ export class ChronoSystem {
   private anchor: EchoAnchor | null = null;
   private clones: EchoCloneRuntime[] = [];
   private stasisFields: StasisBubble[] = [];
+  private evictedStasisFields: StasisBubble[] = [];
   private readonly frozenTargetIds = new Set<string>();
 
   constructor() {
@@ -245,6 +248,7 @@ export class ChronoSystem {
     this.anchor = null;
     this.clones = [];
     this.stasisFields = [];
+    this.evictedStasisFields = [];
     this.frozenTargetIds.clear();
   }
 
@@ -569,11 +573,12 @@ export class ChronoSystem {
     player.chrono = Math.max(0, player.chrono - chronoCost);
     player.stasisCooldown = options.cooldownSec ?? STASIS_DEFAULT_COOLDOWN_SEC;
 
-    // Limit max concurrent player bubbles (drop oldest if over cap)
+    // Limit max concurrent player bubbles (evict oldest and queue for clean kinetic detonation)
     const playerFields = this.stasisFields.filter((f) => f.owner === 'player');
     if (playerFields.length >= MAX_ACTIVE_PLAYER_STASIS_FIELDS) {
-      const oldestId = playerFields[0].id;
-      this.stasisFields = this.stasisFields.filter((f) => f.id !== oldestId);
+      const oldest = playerFields[0];
+      this.stasisFields = this.stasisFields.filter((f) => f.id !== oldest.id);
+      this.evictedStasisFields.push(oldest);
     }
 
     const bubble: StasisBubble = {
@@ -673,6 +678,14 @@ export class ChronoSystem {
   }
 
   /**
+   * Returns the effective boss-owned stasis slow factor at `pos` (e.g. Sister Maren Undertow pools),
+   * or `1.0` when outside all boss stasis pools.
+   */
+  public getBossStasisSlowFactor(pos: Vec2, entityRadius = 0): number {
+    return this.getStasisFactorAt(pos, entityRadius, 'boss');
+  }
+
+  /**
    * Accumulates kinetic damage on a stasis-frozen target so it detonates with a bonus multiplier when shattered.
    */
   public recordStasisDamage(
@@ -718,6 +731,39 @@ export class ChronoSystem {
       if (val !== undefined) total += val;
     }
     return total;
+  }
+
+  /**
+   * Manually shatters all active player Stasis bubbles currently trapping `targetId`
+   * (or overlapping `targetPos`), immediately detonating their stored kinetic damage.
+   */
+  public shatterTargetStasis(
+    targetId: string,
+    enemies: EnemyState[],
+    boss: BossState | null,
+    player?: PlayerState,
+    equippedRelics?: readonly string[],
+    targetPos?: Vec2,
+    targetRadius = 0,
+  ): ChronoEvent[] {
+    const events: ChronoEvent[] = [];
+    const remaining: StasisBubble[] = [];
+    for (let i = 0; i < this.stasisFields.length; i++) {
+      const f = this.stasisFields[i];
+      const matchesTarget =
+        f.owner === 'player' &&
+        (f.capturedTargetIds.has(targetId) ||
+          f.storedDamageMap.has(targetId) ||
+          (targetPos !== undefined &&
+            circleIntersectsCircle(targetPos, targetRadius, f.pos, f.radius)));
+      if (matchesTarget) {
+        events.push(...this.detonateStasisField(f, enemies, boss, player, equippedRelics));
+      } else {
+        remaining.push(f);
+      }
+    }
+    this.stasisFields = remaining;
+    return events;
   }
 
   /**
@@ -814,6 +860,16 @@ export class ChronoSystem {
     }
     for (let i = 0; i < projectiles.length; i++) {
       projectiles[i].stasisFactor = 1;
+    }
+
+    // Drain any player Stasis bubbles evicted by exceeding MAX_ACTIVE_PLAYER_STASIS_FIELDS
+    if (this.evictedStasisFields.length > 0) {
+      const evicted = this.evictedStasisFields.splice(0, this.evictedStasisFields.length);
+      for (let i = 0; i < evicted.length; i++) {
+        events.push(
+          ...this.detonateStasisField(evicted[i], enemies, boss, player, equippedRelics),
+        );
+      }
     }
 
     const survivingFields: StasisBubble[] = [];
@@ -973,7 +1029,13 @@ export class ChronoSystem {
       }
     }
 
-    if (boss && boss.hp > 0 && boss.state !== 'defeated' && !clone.pulseHitIds.has(boss.id)) {
+    if (
+      boss &&
+      boss.hp > 0 &&
+      boss.state !== 'defeated' &&
+      boss.state !== 'phase_shift' &&
+      !clone.pulseHitIds.has(boss.id)
+    ) {
       if (
         arcIntersectsCircle(
           clone.pos,
@@ -1032,6 +1094,7 @@ export class ChronoSystem {
       boss &&
       boss.hp > 0 &&
       boss.state !== 'defeated' &&
+      boss.state !== 'phase_shift' &&
       circleIntersectsCircle(clone.pos, clone.detonationRadius, boss.pos, boss.radius)
     ) {
       const result = applyDamageToTarget(boss, clone.detonationDamage);
@@ -1094,8 +1157,9 @@ export class ChronoSystem {
       boss.state !== 'defeated' &&
       circleIntersectsCircle(field.pos, field.radius, boss.pos, boss.radius)
     ) {
-      // Bosses resist full time-stop slightly (35% speed) while still accumulating kinetic shatter damage
-      boss.stasisFactor = Math.min(boss.stasisFactor, 0.35);
+      // Keep boss.stasisFactor <= 0.20 so all < 0.25 kinetic-stacking & Vulkan Core-Interrupt checks pass;
+      // BossAI smoothly applies BOSS_STASIS_TIME_SCALE (0.35) resistance to boss movement & timers.
+      boss.stasisFactor = Math.min(boss.stasisFactor, BOSS_STASIS_FACTOR);
       this.frozenTargetIds.add(boss.id);
       if (!field.capturedTargetIds.has(boss.id)) {
         field.capturedTargetIds.add(boss.id);
@@ -1149,10 +1213,16 @@ export class ChronoSystem {
 
       const enemy = enemies.find((e) => e.id === targetId && e.hp > 0 && e.state !== 'dead');
       if (enemy) {
+        if (enemy.kind === 'shielded_sentinel' && enemy.shield > 0) {
+          enemy.shield = 0;
+        }
         const res = applyDamageToTarget(enemy, directDamage);
         if (res.killed) {
           enemy.state = 'dead';
           killsFromShatter += 1;
+        } else {
+          enemy.staggerTimer = Math.max(enemy.staggerTimer, 0.75);
+          enemy.state = 'staggered';
         }
         totalDetonatedDamage += res.applied;
         hitTargets.push({
@@ -1170,7 +1240,13 @@ export class ChronoSystem {
         continue;
       }
 
-      if (boss && boss.id === targetId && boss.hp > 0 && boss.state !== 'defeated') {
+      if (
+        boss &&
+        boss.id === targetId &&
+        boss.hp > 0 &&
+        boss.state !== 'defeated' &&
+        boss.state !== 'phase_shift'
+      ) {
         const res = applyDamageToTarget(boss, directDamage);
         if (res.killed) killsFromShatter += 1;
         totalDetonatedDamage += res.applied;

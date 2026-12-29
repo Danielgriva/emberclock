@@ -31,6 +31,16 @@ import {
   VictoryModal,
   type ToastOptions,
 } from './OverlayModals';
+import {
+  ChronoNexusModal,
+  type BuildPresetView,
+  type ChronoEchoView,
+  type ChronoNexusWorldState,
+  type ChronoOracleQuery,
+  type DailyLeaderboardRow,
+  type NexusConnectionStatus,
+  type PlayerChronicleView,
+} from './ChronoNexusModal';
 import { TimelineDrawer, type TimelineStateSnapshot } from './TimelineDrawer';
 import { TitleScreen } from './TitleScreen';
 import { TouchControls, type TouchActionId } from './TouchControls';
@@ -43,6 +53,7 @@ export type ActiveOverlay =
   | 'forge'
   | 'codex'
   | 'leaderboard'
+  | 'nexus'
   | 'pause'
   | 'settings'
   | 'saves'
@@ -75,6 +86,19 @@ export interface UICallbacks {
   onTouchAction?: (action: TouchActionId, pressed: boolean) => void;
   onTouchReleaseAll?: () => void;
   onToggleFullscreen?: () => void;
+  onOpenNexus?: () => void;
+  onStartDailySundering?: () => void;
+  onRefreshDailyLeaderboard?: () => Promise<readonly DailyLeaderboardRow[]>;
+  onLeaveEcho?: (message: string) => Promise<ChronoEchoView | null>;
+  onLoadChapterEchoes?: () => Promise<readonly ChronoEchoView[]>;
+  onConsultOracle?: (
+    query: ChronoOracleQuery,
+    onChunk: (chunk: string) => void,
+  ) => Promise<string | null>;
+  onRestoreRevision?: (revisionId: string | number) => Promise<boolean>;
+  onSavePreset?: (name: string) => Promise<BuildPresetView | null>;
+  onLoadPreset?: (presetId: string) => Promise<boolean>;
+  onDeletePreset?: (presetId: string) => Promise<boolean>;
 }
 
 export class UIManager {
@@ -90,6 +114,7 @@ export class UIManager {
   private readonly forge: ForgeModal;
   private readonly codex: CodexModal;
   private readonly leaderboard: LeaderboardModal;
+  private readonly nexus: ChronoNexusModal;
   private readonly pause: PauseModal;
   private readonly settings: SettingsModal;
   private readonly saveSlots: SaveSlotsModal;
@@ -111,6 +136,7 @@ export class UIManager {
       this.forge.isOpen() ||
       this.codex.isOpen() ||
       this.leaderboard.isOpen() ||
+      this.nexus.isOpen() ||
       this.settings.isOpen() ||
       this.saveSlots.isOpen() ||
       this.bossRush.isOpen()
@@ -164,6 +190,7 @@ export class UIManager {
       onOpenPause: () => this.openPause(),
       onToggleMute: () => this.callbacks.onToggleMute(),
       onToggleFullscreen: () => this.toggleFullscreen(),
+      onOpenNexus: () => this.triggerOpenNexus(),
     });
 
     this.touchControls = new TouchControls({
@@ -192,6 +219,7 @@ export class UIManager {
       onOpenBossRush: () => this.openBossRush(),
       onOpenTimeline: () => this.openTimelineFromProvider(),
       onOpenLeaderboard: () => this.openLeaderboard('campaign'),
+      onOpenNexus: () => this.triggerOpenNexus(),
       onOpenSettings: () => this.openSettings(),
     });
 
@@ -256,6 +284,27 @@ export class UIManager {
       },
     });
 
+    this.nexus = new ChronoNexusModal({
+      onClose: () => {
+        this.nexus.close();
+        this.restoreBaseOverlay('nexus');
+      },
+      onStartDailySundering: () => {
+        this.closeAllModals();
+        this.inActiveRun = true;
+        this.setMode('playing');
+        this.callbacks.onStartDailySundering?.();
+      },
+      onRefreshDailyLeaderboard: this.callbacks.onRefreshDailyLeaderboard,
+      onLeaveEcho: this.callbacks.onLeaveEcho,
+      onLoadChapterEchoes: this.callbacks.onLoadChapterEchoes,
+      onStreamOracle: this.callbacks.onConsultOracle,
+      onRestoreRevision: this.callbacks.onRestoreRevision,
+      onSavePreset: this.callbacks.onSavePreset,
+      onLoadPreset: this.callbacks.onLoadPreset,
+      onDeletePreset: this.callbacks.onDeletePreset,
+    });
+
     this.pause = new PauseModal({
       onResume: () => {
         this.pause.close();
@@ -278,6 +327,10 @@ export class UIManager {
       onOpenCodex: () => {
         this.pause.close();
         this.openCodexFromProvider();
+      },
+      onOpenNexus: () => {
+        this.pause.close();
+        this.triggerOpenNexus();
       },
       onOpenSettings: () => {
         this.pause.close();
@@ -322,6 +375,9 @@ export class UIManager {
         this.victory.close();
         this.openLeaderboard('campaign');
       },
+      onClose: () => {
+        this.restoreBaseOverlay('victory');
+      },
     });
 
     this.gameOver = new GameOverModal({
@@ -365,6 +421,7 @@ export class UIManager {
     this.forge.mount(this.root);
     this.codex.mount(this.root);
     this.leaderboard.mount(this.root);
+    this.nexus.mount(this.root);
     this.pause.mount(this.root);
     this.settings.mount(this.root);
     this.saveSlots.mount(this.root);
@@ -377,9 +434,19 @@ export class UIManager {
     window.addEventListener('keydown', this.handleGlobalKeyDown);
   }
 
+  private triggerOpenNexus(): void {
+    if (this.callbacks.onOpenNexus) {
+      this.callbacks.onOpenNexus();
+    } else {
+      this.openChronoNexus();
+    }
+  }
+
   private syncTouchVisibility(): void {
-    const show = this.activeOverlay === 'none' && !this.titleScreen.isVisible();
-    this.touchControls.setVisible(show);
+    const isPlayingUnobstructed =
+      this.activeOverlay === 'none' && !this.titleScreen.isVisible();
+    this.touchControls.setVisible(isPlayingUnobstructed);
+    this.root.classList.toggle('is-overlay-open', this.activeOverlay !== 'none');
   }
 
   private openTimelineFromProvider(): void {
@@ -579,6 +646,24 @@ export class UIManager {
     this.syncTouchVisibility();
   }
 
+  public openChronoNexus(options?: Parameters<ChronoNexusModal['open']>[0]): void {
+    this.closeAllModals();
+    this.nexus.open(options);
+    this.activeOverlay = 'nexus';
+    this.syncTouchVisibility();
+  }
+
+  public updateNexusState(
+    state: ChronoNexusWorldState | null,
+    status?: NexusConnectionStatus,
+  ): void {
+    this.nexus.updateNexusState(state, status);
+  }
+
+  public updateChronicleState(state: PlayerChronicleView | null): void {
+    this.nexus.updateChronicleState(state);
+  }
+
   public openPause(): void {
     this.closeAllModals();
     this.pause.open();
@@ -643,6 +728,7 @@ export class UIManager {
     this.forge.close();
     this.codex.close();
     this.leaderboard.close();
+    this.nexus.close();
     this.pause.close();
     this.settings.close();
     this.saveSlots.close();
@@ -665,6 +751,7 @@ export class UIManager {
     this.forge.dispose();
     this.codex.dispose();
     this.leaderboard.dispose();
+    this.nexus.dispose();
     this.pause.dispose();
     this.settings.dispose();
     this.saveSlots.dispose();

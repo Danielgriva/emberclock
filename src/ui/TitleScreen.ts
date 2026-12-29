@@ -17,6 +17,7 @@ export interface TitleScreenCallbacks {
   onOpenBossRush: () => void;
   onOpenTimeline: () => void;
   onOpenLeaderboard: () => void;
+  onOpenNexus?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -156,6 +157,14 @@ export class TitleScreen {
       () => this.callbacks.onOpenTimeline(),
     );
 
+    const nexusBtn = this.createMenuButton(
+      'btn-title-nexus',
+      'Chrono Nexus',
+      'Live World • Daily • Oracle',
+      false,
+      () => this.callbacks.onOpenNexus?.(),
+    );
+
     const leaderboardBtn = this.createMenuButton(
       'btn-title-leaderboard',
       'Global Leaderboard',
@@ -172,11 +181,12 @@ export class TitleScreen {
       () => this.callbacks.onOpenSettings(),
     );
 
-    appendNodes(nav, 
+    appendNodes(nav,
       continueBtn,
       newBtn,
       loadBtn,
       bossRushBtn,
+      nexusBtn,
       timelineBtn,
       leaderboardBtn,
       settingsBtn,

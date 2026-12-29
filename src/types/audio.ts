@@ -1,3 +1,5 @@
+import type { ChapterId } from './game';
+
 export type MusicMood =
   | 'title'
   | 'explore'
@@ -13,6 +15,7 @@ export type SfxId =
   | 'heavy_slash'
   | 'dash'
   | 'dash_whoosh'
+  | 'chrono_dodge'
   | 'parry_clang'
   | 'parry_perfect'
   | 'parry_reflect'
@@ -63,6 +66,17 @@ export type SfxId =
   | 'gameover_toll'
   | 'game_over';
 
+export interface SfxPlayOptions {
+  volume?: number;
+  pitch?: number;
+  pan?: number;
+  detuneCents?: number;
+  /** Alias for `pitch` — frequency multiplier (default 1.0, clamped 0.25..4). */
+  pitchScale?: number;
+  /** Alias for `volume` — scalar volume multiplier (default 1.0, clamped 0..2). */
+  volumeScale?: number;
+}
+
 export interface AudioMixerSettings {
   masterVolume: number;
   musicVolume: number;
@@ -72,9 +86,15 @@ export interface AudioMixerSettings {
 
 export interface IAudioEngine {
   unlock(): Promise<void>;
+  playSfx(id: SfxId, opts?: SfxPlayOptions): void;
   playSfx(id: SfxId, volume?: number, pitchJitter?: number): void;
   setMusicMood(mood: MusicMood, fadeSec?: number): void;
   getMusicMood(): MusicMood;
+  setBiome?(chapterId: ChapterId): void;
+  setChapter?(chapterId: ChapterId): void;
+  getBiome?(): ChapterId;
+  setBossPhase?(phase: 1 | 2 | 3): void;
+  getBossPhase?(): 1 | 2 | 3;
   setSettings(settings: Partial<AudioMixerSettings>): void;
   getSettings(): AudioMixerSettings;
   duckMusic(durationSec?: number, factor?: number): void;

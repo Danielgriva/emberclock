@@ -19,13 +19,21 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/agents/*"]
   },
   "durable_objects": {
     "bindings": [
       {
         "name": "EMBERCLOCK_STORE",
         "class_name": "EmberclockStore"
+      },
+      {
+        "name": "ChronoNexusAgent",
+        "class_name": "ChronoNexusAgent"
+      },
+      {
+        "name": "PlayerChronicleAgent",
+        "class_name": "PlayerChronicleAgent"
       }
     ]
   },
@@ -33,6 +41,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["EmberclockStore"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["ChronoNexusAgent", "PlayerChronicleAgent"]
     }
   ]
 }

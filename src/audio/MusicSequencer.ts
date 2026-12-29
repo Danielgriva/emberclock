@@ -8,6 +8,8 @@
  * tempo/articulation modulation.
  */
 
+import type { ChapterId } from '../types/game';
+
 export type MusicMood =
   | 'title'
   | 'explore'
@@ -43,6 +45,64 @@ const MOOD_BPM: Record<Exclude<MusicMood, 'silent'>, number> = {
   victory: 98,
 };
 
+interface BiomeMusicProfile {
+  readonly transposeSemitones: number;
+  readonly exploreBpmScale: number;
+  readonly combatBpmScale: number;
+  readonly padCutoffHz: number;
+  readonly chimeAccent: boolean;
+  readonly foundryAnvilAccent: boolean;
+  readonly doubleClockTick: boolean;
+}
+
+const BIOME_MUSIC_PROFILES: Readonly<Record<ChapterId, BiomeMusicProfile>> = {
+  1: {
+    transposeSemitones: 0, // D Dorian — Sunless Foundry
+    exploreBpmScale: 1.0,
+    combatBpmScale: 1.0,
+    padCutoffHz: 740,
+    chimeAccent: false,
+    foundryAnvilAccent: true,
+    doubleClockTick: false,
+  },
+  2: {
+    transposeSemitones: 2, // E Dorian — Verdigris Aqueducts
+    exploreBpmScale: 0.96,
+    combatBpmScale: 0.98,
+    padCutoffHz: 940,
+    chimeAccent: true,
+    foundryAnvilAccent: false,
+    doubleClockTick: false,
+  },
+  3: {
+    transposeSemitones: -2, // C Dorian — Obsidian Spire
+    exploreBpmScale: 1.05,
+    combatBpmScale: 1.05,
+    padCutoffHz: 680,
+    chimeAccent: false,
+    foundryAnvilAccent: false,
+    doubleClockTick: true,
+  },
+  4: {
+    transposeSemitones: 5, // G Dorian — Eclipse Observatory
+    exploreBpmScale: 1.02,
+    combatBpmScale: 1.04,
+    padCutoffHz: 1060,
+    chimeAccent: true,
+    foundryAnvilAccent: false,
+    doubleClockTick: true,
+  },
+  5: {
+    transposeSemitones: -5, // A Minor / Zero Hour Sanctum
+    exploreBpmScale: 1.08,
+    combatBpmScale: 1.08,
+    padCutoffHz: 1180,
+    chimeAccent: true,
+    foundryAnvilAccent: true,
+    doubleClockTick: true,
+  },
+};
+
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
@@ -70,6 +130,8 @@ export class MusicSequencer {
   private nextStepTime = 0;
   private currentStep = 0;
   private timeWarp = 0; // 0..1 Chrono Stasis intensity
+  private biome: ChapterId = 1;
+  private bossPhase: 1 | 2 | 3 = 1;
   private disposed = false;
 
   constructor(ctx: AudioContext, destination: AudioNode) {
@@ -90,6 +152,37 @@ export class MusicSequencer {
 
   public getMood(): MusicMood {
     return this.activeMood;
+  }
+
+  public setBiome(chapterId: ChapterId): void {
+    this.biome = chapterId;
+  }
+
+  public getBiome(): ChapterId {
+    return this.biome;
+  }
+
+  public setBossPhase(phase: 1 | 2 | 3): void {
+    this.bossPhase = phase;
+  }
+
+  public getBossPhase(): 1 | 2 | 3 {
+    return this.bossPhase;
+  }
+
+  public getEffectiveBpm(mood: Exclude<MusicMood, 'silent'> = this.activeMood === 'silent' ? 'explore' : this.activeMood): number {
+    const profile = BIOME_MUSIC_PROFILES[this.biome];
+    let bpm = MOOD_BPM[mood];
+    if (mood === 'explore') {
+      bpm *= profile.exploreBpmScale;
+    } else if (mood === 'combat') {
+      bpm *= profile.combatBpmScale;
+    } else if (mood === 'boss') {
+      const phaseMult = this.bossPhase === 3 ? 1.14 : this.bossPhase === 2 ? 1.08 : 1.0;
+      bpm *= phaseMult;
+    }
+    const tempoScale = 1 - this.timeWarp * 0.42;
+    return bpm * tempoScale;
   }
 
   /** Smoothly modulate tempo & transient softness during Chrono Stasis (0..1). */
@@ -194,10 +287,7 @@ export class MusicSequencer {
   }
 
   private getStepDurationSec(mood: Exclude<MusicMood, 'silent'>): number {
-    const baseBpm = MOOD_BPM[mood];
-    // During Chrono Stasis, slow tempo smoothly down to 58% while keeping groove intact
-    const tempoScale = 1 - this.timeWarp * 0.42;
-    const effectiveBpm = baseBpm * tempoScale;
+    const effectiveBpm = this.getEffectiveBpm(mood);
     return 60 / effectiveBpm / 4; // 16th note duration
   }
 
@@ -311,22 +401,31 @@ export class MusicSequencer {
   private scheduleExplore(step: number, time: number, stepDur: number, out: AudioNode): void {
     const bar = Math.floor(step / 16);
     const local = step % 16;
+    const profile = BIOME_MUSIC_PROFILES[this.biome];
+    const tx = profile.transposeSemitones;
 
-    // Gentle escapement tick on 8th notes with subtle swing accent
-    if (local % 2 === 0) {
+    // Gentle escapement tick on 8th notes (doubled subtle pendulum tick in Spire/Observatory/Sanctum)
+    if (local % 2 === 0 || (profile.doubleClockTick && local % 4 === 3)) {
       const accent = local % 4 === 0;
-      this.playClockTick(time, accent ? 0.095 : 0.05, accent, out);
+      this.playClockTick(time, accent ? 0.095 : 0.048, accent, out);
     }
 
-    // Soft verdigris harmonic pad every bar
+    // Biome-colored harmonic pad every bar
     if (local === 0) {
       const pads: number[][] = [
         [N.D3, N.F3, N.A3, N.E4], // Dm9
         [N.C3, N.E3, N.G3, N.A3], // C6
-        [N.G2, N.B2, N.D3, N.A3], // Gadd9 (classic Dorian lift!)
+        [N.G2, N.B2, N.D3, N.A3], // Gadd9
         [N.A2, N.D3, N.E3, N.G3], // A7sus4
       ];
-      this.playBrassPad(time, pads[bar].map(midiToHz), 0.1, stepDur * 15.8, 760, out);
+      this.playBrassPad(
+        time,
+        pads[bar].map((m) => midiToHz(m + tx)),
+        0.1,
+        stepDur * 15.8,
+        profile.padCutoffHz,
+        out,
+      );
     }
 
     // Warm syncopated foundation bass
@@ -338,34 +437,35 @@ export class MusicSequencer {
     ];
     const bNote = bass[step];
     if (bNote !== null) {
-      this.playBass(time, midiToHz(bNote), 0.18, stepDur * 2.8, false, out);
+      this.playBass(time, midiToHz(bNote + tx), 0.18, stepDur * 2.8, false, out);
     }
 
-    // Rhythmic marimba/kalimba arpeggios
+    // Rhythmic marimba/kalimba arpeggios (+ shimmering water/celesta overtones in Ch2/Ch4/Ch5)
     const marimba: Array<number | null> = [
-      // Bar 1
       N.D4, null, N.A4, N.F4, null, N.E4, N.A4, null, N.D5, null, N.A4, N.F4, null, N.E4, N.F4, null,
-      // Bar 2
       N.C4, null, N.G4, N.E4, null, N.D4, N.G4, null, N.C5, null, N.G4, N.E4, null, N.D4, N.E4, null,
-      // Bar 3
       N.G4, null, N.D5, N.B4, null, N.A4, N.D5, null, N.E5, null, N.D5, N.B4, null, N.A4, N.G4, null,
-      // Bar 4
       N.A4, null, N.E5, N.D5, null, N.C5, N.A4, null, N.G4, null, N.A4, N.C5, null, N.E5, N.D5, null,
     ];
     const mNote = marimba[step];
     if (mNote !== null) {
       const vel = local % 4 === 0 ? 0.17 : 0.125;
-      this.playMarimba(time, midiToHz(mNote), vel, stepDur * 2.2, out);
+      this.playMarimba(time, midiToHz(mNote + tx), vel, stepDur * 2.2, out);
+      if (profile.chimeAccent && local % 8 === 0) {
+        this.playCelesta(time, midiToHz(mNote + tx + 12), 0.085, stepDur * 3.6, out);
+      }
     }
   }
 
   /**
-   * COMBAT (126 BPM, D Dorian / Minor):
+   * COMBAT (126 BPM base, biome-scaled & transposed):
    * Driving percussion (kick/snare/clock-rim), syncopated bassline, plucked brass ostinato.
    */
   private scheduleCombat(step: number, time: number, stepDur: number, out: AudioNode): void {
     const bar = Math.floor(step / 16);
     const local = step % 16;
+    const profile = BIOME_MUSIC_PROFILES[this.biome];
+    const tx = profile.transposeSemitones;
 
     // Driving percussion pattern
     const isKick = local === 0 || local === 6 || local === 10 || (bar === 3 && local === 14);
@@ -373,12 +473,12 @@ export class MusicSequencer {
     if (isKick) this.playKick(time, local === 0 ? 0.34 : 0.27, out);
     if (isSnare) this.playSnare(time, local === 15 ? 0.18 : 0.25, out);
 
-    // Metallic clock-rim hi-hat groove
-    if (local % 2 === 0 || local === 11 || local === 15) {
+    // Metallic clock-rim hi-hat groove (intensified in Ch1 Foundry & Ch3 Spire)
+    if (local % 2 === 0 || local === 11 || local === 15 || (profile.doubleClockTick && local === 7)) {
       this.playClockTick(time, local % 4 === 2 ? 0.13 : 0.08, local % 4 === 2, out);
     }
 
-    // Punchy syncopated bassline (Dm -> F -> G -> A/C turnaround)
+    // Punchy syncopated bassline
     const bass: Array<number | null> = [
       N.D2, null, N.D2, null, null, N.D2, N.F2, null, N.D2, null, N.A1, null, N.C2, null, N.D2, null,
       N.F2, null, N.F2, null, null, N.F2, N.G2, null, N.F2, null, N.E2, null, N.D2, null, N.C2, null,
@@ -387,7 +487,7 @@ export class MusicSequencer {
     ];
     const bNote = bass[step];
     if (bNote !== null) {
-      this.playBass(time, midiToHz(bNote), 0.25, stepDur * 1.65, false, out);
+      this.playBass(time, midiToHz(bNote + tx), 0.25, stepDur * 1.65, false, out);
     }
 
     // Plucked brass heroic ostinato
@@ -399,72 +499,94 @@ export class MusicSequencer {
     ];
     const leadNote = brassLead[step];
     if (leadNote !== null) {
-      this.playPluckedBrass(time, midiToHz(leadNote), local === 0 ? 0.19 : 0.145, stepDur * 1.4, out);
+      this.playPluckedBrass(time, midiToHz(leadNote + tx), local === 0 ? 0.19 : 0.145, stepDur * 1.4, out);
     }
 
     // Harmonic brass power-fifth accent on bar 1 and bar 3
     if ((bar === 0 || bar === 2) && local === 0) {
       const chord = bar === 0 ? [N.D3, N.A3] : [N.G3, N.D4];
-      this.playBrassPad(time, chord.map(midiToHz), 0.09, stepDur * 7.5, 1150, out);
+      this.playBrassPad(
+        time,
+        chord.map((m) => midiToHz(m + tx)),
+        0.09,
+        stepDur * 7.5,
+        profile.padCutoffHz + 240,
+        out,
+      );
     }
   }
 
   /**
-   * BOSS (142 BPM, A Harmonic Minor — A B C D E F G#):
+   * BOSS (142 -> 153 -> 162 BPM across Phases 1/2/3, A Harmonic Minor + biome inflection):
    * Intense polyrhythmic percussion, dramatic minor-key brass stabs,
-   * rapid sixteenth arpeggio lead, sub-bass pulse.
+   * rapid sixteenth arpeggio lead, sub-bass pulse, and Phase 2/3 heroic counter-melody!
    */
   private scheduleBoss(step: number, time: number, stepDur: number, out: AudioNode): void {
     const bar = Math.floor(step / 16);
     const local = step % 16;
+    const phase = this.bossPhase;
+    // Slight harmonic tonal shift per chapter while preserving A Harmonic Minor gravity
+    const bossTx = this.biome === 2 ? 2 : this.biome === 3 ? -2 : this.biome === 4 ? -3 : 0;
 
-    // Polyrhythmic driving double-kick & snare
+    // Polyrhythmic driving double-kick & snare (extra Phase 2/3 urgency hits)
     const isKick =
       local === 0 || local === 3 || local === 6 || local === 10 || local === 11 ||
-      (bar % 2 === 1 && local === 14);
-    const isSnare = local === 4 || local === 12 || (bar === 3 && (local === 13 || local === 15));
+      (bar % 2 === 1 && local === 14) ||
+      (phase >= 2 && local === 8) ||
+      (phase === 3 && local === 13);
+    const isSnare =
+      local === 4 || local === 12 ||
+      (bar === 3 && (local === 13 || local === 15)) ||
+      (phase === 3 && (local === 7 || local === 15));
     if (isKick) this.playKick(time, local === 0 ? 0.38 : 0.3, out);
     if (isSnare) this.playSnare(time, local === 12 ? 0.3 : 0.24, out);
 
-    // Relentless 3-against-4 clock-rim accents (polyrhythmic tension!)
-    if (step % 3 === 0 || local % 2 === 0) {
-      const polyAccent = step % 3 === 0;
-      this.playClockTick(time, polyAccent ? 0.145 : 0.07, polyAccent, out);
+    // Relentless 3-against-4 clock-rim accents (16th-note pulse in Phase 3!)
+    if (step % 3 === 0 || local % 2 === 0 || phase === 3) {
+      const polyAccent = step % 3 === 0 || (phase >= 2 && local % 4 === 2);
+      this.playClockTick(time, polyAccent ? 0.145 : 0.068, polyAccent, out);
     }
 
     // Pulsing sub-bass (Am -> F -> Dm -> E7)
     const roots = [N.A1, N.F1, N.D2, N.E1];
-    if (local % 2 === 0) {
-      const root = roots[bar];
+    if (local % 2 === 0 || (phase === 3 && local === 15)) {
+      const root = roots[bar] + bossTx;
       const note = local === 14 ? root + 7 : root;
       this.playBass(time, midiToHz(note), local === 0 ? 0.32 : 0.24, stepDur * 1.5, true, out);
     }
 
     // Dramatic minor-key brass stabs (Am -> Fmaj7 -> Dm -> E7 with G#!)
-    if (local === 0 || local === 6 || (bar === 3 && local === 12)) {
+    if (local === 0 || local === 6 || (bar === 3 && local === 12) || (phase >= 2 && local === 10)) {
       const stabs: number[][] = [
         [N.A2, N.E3, N.A3, N.C4],
         [N.F2, N.C3, N.F3, N.A3],
         [N.D3, N.F3, N.A3, N.D4],
-        [N.E2, N.B2, N.E3, N.Gs3], // Harmonic minor dominant tension!
+        [N.E2, N.B2, N.E3, N.Gs3],
       ];
-      this.playBrassStab(time, stabs[bar].map(midiToHz), local === 0 ? 0.16 : 0.13, stepDur * 2.4, out);
+      this.playBrassStab(
+        time,
+        stabs[bar].map((m) => midiToHz(m + bossTx)),
+        local === 0 ? 0.16 : 0.13,
+        stepDur * 2.4,
+        out,
+      );
     }
 
     // Rapid sixteenth-note arpeggio lead in A Harmonic Minor
     const arpBars: number[][] = [
-      // Bar 1: Am
       [N.A4, N.C5, N.E5, N.A5, N.E5, N.C5, N.A4, N.E5, N.A4, N.C5, N.E5, N.A5, N.G5, N.F5, N.E5, N.C5],
-      // Bar 2: F
       [N.F4, N.A4, N.C5, N.F5, N.C5, N.A4, N.F4, N.C5, N.F4, N.A4, N.C5, N.E5, N.D5, N.C5, N.B4, N.A4],
-      // Bar 3: Dm
       [N.D4, N.F4, N.A4, N.D5, N.A4, N.F4, N.D4, N.A4, N.D4, N.F4, N.A4, N.C5, N.B4, N.A4, N.Gs4, N.A4],
-      // Bar 4: E7 (Harmonic Minor G# climax!)
       [N.E4, N.Gs4, N.B4, N.E5, N.B4, N.Gs4, N.E4, N.B4, N.E5, N.D5, N.C5, N.B4, N.Gs4, N.B4, N.E5, N.Gs5],
     ];
-    const arpNote = arpBars[bar][local];
+    const arpNote = arpBars[bar][local] + bossTx;
     const vel = local % 4 === 0 ? 0.145 : 0.105;
     this.playPluckedBrass(time, midiToHz(arpNote), vel, stepDur * 0.92, out);
+
+    // Phase 3 Zero Hour soaring upper-octave celestial bell counter-melody
+    if (phase === 3 && (local === 0 || local === 4 || local === 8 || local === 12)) {
+      this.playCelesta(time, midiToHz(arpNote + 12), 0.12, stepDur * 2.4, out);
+    }
   }
 
   /**

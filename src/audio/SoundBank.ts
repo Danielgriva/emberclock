@@ -37,6 +37,7 @@ export type SfxId =
   | 'overdrive_activate'
   | 'dash_whoosh'
   | 'dash'
+  | 'chrono_dodge'
   // Boss & Hazards (7)
   | 'boss_roar'
   | 'boss_phase'
@@ -90,6 +91,10 @@ export interface SfxPlayOptions {
   pan?: number;
   /** Additional pitch offset in cents, default 0. */
   detuneCents?: number;
+  /** Alias for `pitch` — frequency multiplier (default 1.0, clamped 0.25..4). */
+  pitchScale?: number;
+  /** Alias for `volume` — scalar volume multiplier (default 1.0, clamped 0..2). */
+  volumeScale?: number;
 }
 
 interface NoiseBufferSet {
@@ -401,7 +406,7 @@ function createVoiceBus(
   maxDurSec: number,
   opts?: SfxPlayOptions,
 ): AudioNode {
-  const vol = clamp(opts?.volume ?? 1, 0, 2);
+  const vol = clamp(opts?.volume ?? opts?.volumeScale ?? 1, 0, 2);
   const pan = clamp(opts?.pan ?? 0, -1, 1);
 
   if (Math.abs(vol - 1) < 0.001 && Math.abs(pan) < 0.001) {
@@ -451,7 +456,7 @@ export function playSoundEffect(
   opts?: SfxPlayOptions,
 ): void {
   const now = ctx.currentTime;
-  const p = clamp(opts?.pitch ?? 1, 0.25, 4);
+  const p = clamp(opts?.pitch ?? opts?.pitchScale ?? 1, 0.25, 4);
   const detune = opts?.detuneCents ?? 0;
 
   // Estimate tail length for optional voice bus cleanup
@@ -479,6 +484,7 @@ export function playSoundEffect(
     parry_reflect: 0.95,
     projectile_deflect: 0.95,
     overdrive_activate: 1.25,
+    chrono_dodge: 0.72,
   };
   const out = createVoiceBus(ctx, dest, now, tailMap[id] ?? 0.65, opts);
 
@@ -1009,6 +1015,53 @@ export function playSoundEffect(
         freqEnd: jitterFreq(120, 0.05, p),
         duration: 0.12,
         gain: 0.16,
+      });
+      break;
+    }
+
+    case 'chrono_dodge': {
+      // Silky time-slip verdigris phase whoosh + ascending glass-brass chime + escapement tick
+      playNoise(ctx, out, now, {
+        kind: 'pink',
+        duration: 0.28,
+        attack: 0.012,
+        gain: 0.36,
+        filterType: 'bandpass',
+        freqStart: jitterFreq(520, 0.05, p),
+        freqEnd: jitterFreq(3200, 0.05, p),
+        q: 2.1,
+      });
+      playFM(ctx, out, now, {
+        carrierFreq: jitterFreq(783.99, 0.02, p), // G5
+        carrierFreqEnd: jitterFreq(1174.66, 0.02, p), // D6
+        modRatio: 2.0,
+        modIndexStart: 1.8,
+        modIndexEnd: 0.2,
+        duration: 0.38,
+        gain: 0.24,
+        detuneCents: detune,
+      });
+      const shimmer = [1174.66, 1567.98]; // D6 -> G6
+      for (let i = 0; i < shimmer.length; i++) {
+        playTone(ctx, out, now, {
+          type: 'sine',
+          startOffset: 0.03 + i * 0.05,
+          freqStart: shimmer[i] * p,
+          duration: 0.34,
+          attack: 0.008,
+          gain: 0.14,
+          detuneCents: detune + i * 7,
+        });
+      }
+      playNoise(ctx, out, now, {
+        kind: 'white',
+        startOffset: 0.015,
+        duration: 0.02,
+        attack: 0.001,
+        gain: 0.22,
+        filterType: 'bandpass',
+        freqStart: 2800 * p,
+        q: 5.5,
       });
       break;
     }

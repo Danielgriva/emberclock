@@ -59,9 +59,10 @@ interface PooledRibbon {
 }
 
 const SLASH_POOL_CAPACITY = 48;
-const RIBBON_POOL_CAPACITY = 16;
+const RIBBON_POOL_CAPACITY = 32;
 const MAX_RIBBON_SAMPLES = 24;
 const ARC_SEGMENTS = 22;
+const RIBBON_TELEPORT_BREAK_DIST = 220;
 
 function createEmptySlash(): PooledSlashArc {
   return {
@@ -126,6 +127,25 @@ export class SlashTrailRenderer {
     return this.activeArcCount;
   }
 
+  public getActiveRibbonCount(): number {
+    let count = 0;
+    for (let i = 0; i < RIBBON_POOL_CAPACITY; i++) {
+      if (this.ribbons[i].active && this.ribbons[i].count > 0) count += 1;
+    }
+    return count;
+  }
+
+  public clearRibbon(id: string): void {
+    for (let i = 0; i < RIBBON_POOL_CAPACITY; i++) {
+      if (this.ribbons[i].active && this.ribbons[i].id === id) {
+        this.ribbons[i].active = false;
+        this.ribbons[i].count = 0;
+        this.ribbons[i].id = '';
+        return;
+      }
+    }
+  }
+
   public clear(): void {
     for (let i = 0; i < SLASH_POOL_CAPACITY; i++) {
       this.arcs[i].active = false;
@@ -151,15 +171,19 @@ export class SlashTrailRenderer {
     aimAngle: number,
     comboStep: SlashComboStep,
     radius?: number,
+    intensityScale = 1,
   ): void {
+    const scale = Math.max(1, Math.min(1.5, Number.isFinite(intensityScale) ? intensityScale : 1));
+    const rScale = 1 + (scale - 1) * 0.18;
+
     if (comboStep === 1) {
       this.addSlash({
         x,
         y,
         aimAngle,
-        radius: radius ?? 58,
+        radius: (radius ?? 58) * rScale,
         arcSpan: Math.PI * 0.78,
-        thickness: 22,
+        thickness: 22 * scale,
         duration: 0.19,
         counterClockwise: false,
         primaryColor: VFX_PALETTE.emberVermilion,
@@ -173,15 +197,15 @@ export class SlashTrailRenderer {
         x,
         y,
         aimAngle,
-        radius: radius ?? 62,
+        radius: (radius ?? 62) * rScale,
         arcSpan: Math.PI * 0.86,
-        thickness: 24,
+        thickness: 24 * scale,
         duration: 0.21,
         counterClockwise: true,
         primaryColor: VFX_PALETTE.solarGold,
         secondaryColor: VFX_PALETTE.burnishedBrass,
         coreColor: VFX_PALETTE.parchmentIvory,
-        doubleCrescent: false,
+        doubleCrescent: scale >= 1.25,
         isBoss: false,
       });
     } else {
@@ -190,9 +214,9 @@ export class SlashTrailRenderer {
         x,
         y,
         aimAngle,
-        radius: radius ?? 74,
+        radius: (radius ?? 74) * rScale,
         arcSpan: Math.PI * 1.18,
-        thickness: 32,
+        thickness: 32 * scale,
         duration: 0.28,
         counterClockwise: false,
         primaryColor: VFX_PALETTE.emberVermilion,
@@ -302,6 +326,14 @@ export class SlashTrailRenderer {
 
     ribbon.color = color;
     ribbon.coreColor = coreColor;
+
+    // Teleport/blink jump guard so Echo Rewind / blink teleports never draw a full-screen streak
+    if (ribbon.count > 0) {
+      const prev = ribbon.samples[ribbon.count - 1];
+      if (Math.hypot(x - prev.x, y - prev.y) > RIBBON_TELEPORT_BREAK_DIST) {
+        ribbon.count = 0;
+      }
+    }
 
     // Shift samples if at max length
     if (ribbon.count >= MAX_RIBBON_SAMPLES) {

@@ -52,21 +52,67 @@ export class MinimapRenderer {
     canvas: HTMLCanvasElement,
     state: MinimapRenderState,
     mode: 'fit' | 'follow' = 'follow',
+    dpr?: number,
   ): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
+    const clientW =
+      typeof canvas.clientWidth === 'number' && canvas.clientWidth > 0 ? canvas.clientWidth : 0;
+    const clientH =
+      typeof canvas.clientHeight === 'number' && canvas.clientHeight > 0 ? canvas.clientHeight : 0;
+    const scale =
+      dpr !== undefined && Number.isFinite(dpr) && dpr > 0
+        ? dpr
+        : clientW > 0 && canvas.width > 0
+          ? Math.max(1, Math.min(3, canvas.width / clientW))
+          : 1;
+    const cssW = clientW > 0 ? clientW : canvas.width / scale;
+    const cssH = clientH > 0 ? clientH : canvas.height / scale;
+    if (cssW <= 0 || cssH <= 0) return;
 
-    const radius = Math.min(w, h) * 0.5 - 6;
+    ctx.save();
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    // Frame circular astrolabe clear of bottom-left ASTROLABE label on rectangular (174x112) & square bezels
+    let cx: number;
+    let cy: number;
+    let radius: number;
+    if (cssW > cssH * 1.28) {
+      radius = Math.max(24, cssH * 0.5 - 5);
+      cx = cssW - radius - 6;
+      cy = cssH * 0.5;
+
+      // Hammered-brass tactical meridian ticks & chapter numeral in upper-left panel
+      const roman = ['I', 'II', 'III', 'IV', 'V'][state.chapterId - 1] ?? 'I';
+      ctx.strokeStyle = 'rgba(200, 162, 106, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(8, 12);
+      ctx.lineTo(52, 12);
+      ctx.moveTo(8, 28);
+      ctx.lineTo(44, 28);
+      ctx.stroke();
+
+      ctx.fillStyle = '#E6C27A';
+      ctx.font = 'bold 10px Cinzel, Georgia, serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`CH ${roman}`, 9, 20);
+    } else {
+      radius = Math.max(24, Math.min(cssW, cssH - 14) * 0.5 - 4);
+      cx = cssW * 0.5;
+      cy = (cssH - 12) * 0.5 + 2;
+    }
+
     this.render(ctx, state, {
-      cx: w * 0.5,
-      cy: h * 0.5,
-      radius: Math.max(24, radius),
+      cx,
+      cy,
+      radius,
       mode,
     });
+    ctx.restore();
   }
 
   /**

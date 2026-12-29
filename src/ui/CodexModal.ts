@@ -90,7 +90,7 @@ export class CodexModal {
     closeBtn.type = 'button';
     closeBtn.id = 'btn-codex-close';
     closeBtn.className = 'ec-btn ec-btn--sm';
-    closeBtn.textContent = 'Close [Esc]';
+    closeBtn.innerHTML = 'Close<span class="kbd-hint"> [Esc]</span>';
     closeBtn.addEventListener('click', () => {
       audioEngine.playSfx('ui_close', 0.6);
       this.callbacks.onClose();
@@ -320,7 +320,10 @@ export class CodexModal {
 
     for (const ach of ACHIEVEMENTS) {
       const unlocked = unlockedSet.has(ach.id);
-      const rawProg = this.state.achievementProgress?.[ach.conditionKey] ?? (unlocked ? ach.targetValue : 0);
+      const rawProg =
+        this.state.achievementProgress?.[ach.id] ??
+        this.state.achievementProgress?.[ach.conditionKey] ??
+        (unlocked ? ach.targetValue : 0);
       const clampedProg = Math.min(ach.targetValue, Math.max(0, rawProg));
       const pct = Math.round((clampedProg / Math.max(1, ach.targetValue)) * 100);
 

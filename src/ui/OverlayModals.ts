@@ -49,6 +49,7 @@ export interface PauseModalCallbacks {
   onOpenTimeline: () => void;
   onOpenForge: () => void;
   onOpenCodex: () => void;
+  onOpenNexus?: () => void;
   onOpenSettings: () => void;
   onReturnToTitle: () => void;
 }
@@ -90,6 +91,7 @@ export class PauseModal {
     const makeBtn = (
       id: string,
       label: string,
+      keyHint: string | null,
       variant: 'primary' | 'default' | 'ember',
       fn: () => void,
     ): HTMLButtonElement => {
@@ -103,6 +105,12 @@ export class PauseModal {
             ? 'ec-btn ec-btn--ember'
             : 'ec-btn';
       btn.textContent = label;
+      if (keyHint) {
+        const hint = document.createElement('span');
+        hint.className = 'kbd-hint';
+        hint.textContent = ` ${keyHint}`;
+        appendNodes(btn, hint);
+      }
       btn.addEventListener('click', () => {
         audioEngine.playSfx('ui_click', 0.65);
         fn();
@@ -110,29 +118,42 @@ export class PauseModal {
       return btn;
     };
 
-    appendNodes(list, 
-      makeBtn('btn-pause-resume', 'Resume Chronicle [Esc]', 'primary', () =>
+    const buttons: HTMLButtonElement[] = [
+      makeBtn('btn-pause-resume', 'Resume Chronicle', '[Esc]', 'primary', () =>
         this.callbacks.onResume(),
       ),
-      makeBtn('btn-pause-save', 'Save / Load & Cloud Sync', 'default', () =>
+      makeBtn('btn-pause-save', 'Save / Load & Cloud Sync', null, 'default', () =>
         this.callbacks.onOpenSaveSlots(),
       ),
-      makeBtn('btn-pause-timeline', 'Chronicle Timeline [T]', 'default', () =>
+      makeBtn('btn-pause-timeline', 'Chronicle Timeline', '[T]', 'default', () =>
         this.callbacks.onOpenTimeline(),
       ),
-      makeBtn('btn-pause-forge', 'Chrono Forge & Relics [Tab]', 'default', () =>
+      makeBtn('btn-pause-forge', 'Chrono Forge & Relics', '[Tab]', 'default', () =>
         this.callbacks.onOpenForge(),
       ),
-      makeBtn('btn-pause-codex', 'Brass Ledger Codex [C]', 'default', () =>
+      makeBtn('btn-pause-codex', 'Brass Ledger Codex', '[C]', 'default', () =>
         this.callbacks.onOpenCodex(),
       ),
-      makeBtn('btn-pause-settings', 'Settings & Controls', 'default', () =>
+    ];
+
+    if (this.callbacks.onOpenNexus) {
+      buttons.push(
+        makeBtn('btn-pause-nexus', 'Chrono Nexus (Live World)', '[N]', 'default', () =>
+          this.callbacks.onOpenNexus?.(),
+        ),
+      );
+    }
+
+    buttons.push(
+      makeBtn('btn-pause-settings', 'Settings & Controls', null, 'default', () =>
         this.callbacks.onOpenSettings(),
       ),
-      makeBtn('btn-pause-title', 'Return to Title Screen', 'ember', () =>
+      makeBtn('btn-pause-title', 'Return to Title Screen', null, 'ember', () =>
         this.callbacks.onReturnToTitle(),
       ),
     );
+
+    appendNodes(list, ...buttons);
 
     appendNodes(body, list);
     appendNodes(modal, header, body);
@@ -218,7 +239,7 @@ export class SettingsModal {
     closeBtn.type = 'button';
     closeBtn.id = 'btn-settings-close';
     closeBtn.className = 'ec-btn ec-btn--sm';
-    closeBtn.textContent = 'Close [Esc]';
+    closeBtn.innerHTML = 'Close<span class="kbd-hint"> [Esc]</span>';
     closeBtn.addEventListener('click', () => {
       audioEngine.playSfx('ui_close', 0.6);
       this.callbacks.onClose();
@@ -372,17 +393,19 @@ export class SettingsModal {
     ctrlTable.className = 'controls-table';
 
     const bindings: Array<[string, string]> = [
-      ['Move', 'WASD / Arrow Keys / Left Stick'],
-      ['Emberblade Slash (3-Hit Combo)', 'LMB / J / Gamepad X'],
-      ['Escapement Parry', 'RMB / K / Gamepad B'],
+      ['Move', 'WASD / Arrows / Left Stick'],
+      ['Emberblade Slash (Hold: Cleave)', 'LMB / J / Gamepad X / RT'],
+      ['Escapement Parry', 'RMB / K / Gamepad B / LT'],
       ['Chrono Dash (2 Charges)', 'Space / Shift / Gamepad A'],
       ['Chrono Stasis Field', 'Q / Gamepad LB'],
-      ['Echo Rewind (Clone + Blink)', 'E / Gamepad RB'],
+      ['Echo Rewind (Hold: Anchor)', 'E / Gamepad RB'],
+      ['Chrono Overdrive', 'R / Gamepad L3 / R3'],
       ['Interact (Shrine / Forge Anvil)', 'F / Gamepad Y'],
-      ['Chronicle Timeline', 'T'],
+      ['Chronicle Timeline', 'T / Gamepad Back'],
       ['Chrono Forge & Relics', 'Tab'],
       ['Brass Ledger Codex', 'C'],
-      ['Pause Menu', 'Esc / P / Start'],
+      ['Chrono Nexus (Live World)', 'N'],
+      ['Pause Menu', 'Esc / P / Gamepad Start'],
     ];
 
     for (const [action, keys] of bindings) {
@@ -604,7 +627,7 @@ export class SaveSlotsModal {
     closeBtn.type = 'button';
     closeBtn.id = 'btn-saves-close';
     closeBtn.className = 'ec-btn ec-btn--sm';
-    closeBtn.textContent = 'Close [Esc]';
+    closeBtn.innerHTML = 'Close<span class="kbd-hint"> [Esc]</span>';
     closeBtn.addEventListener('click', () => {
       audioEngine.playSfx('ui_close', 0.6);
       this.callbacks.onClose();
@@ -948,6 +971,7 @@ export interface VictoryModalCallbacks {
   onReturnToTitle: () => void;
   onOpenLeaderboard: () => void;
   onNewChronicle?: () => void;
+  onClose?: () => void;
 }
 
 export class VictoryModal {
@@ -1099,6 +1123,7 @@ export class VictoryModal {
       if (isLast) {
         if (this.replayOnly) {
           this.close();
+          this.callbacks.onClose?.();
         } else {
           this.showingSummary = true;
           this.render();
@@ -1471,7 +1496,7 @@ export class BossRushModal {
     closeBtn.type = 'button';
     closeBtn.id = 'btn-boss-rush-close';
     closeBtn.className = 'ec-btn ec-btn--sm';
-    closeBtn.textContent = 'Close [Esc]';
+    closeBtn.innerHTML = 'Close<span class="kbd-hint"> [Esc]</span>';
     closeBtn.addEventListener('click', () => {
       audioEngine.playSfx('ui_close', 0.6);
       this.callbacks.onClose();
@@ -1628,10 +1653,11 @@ export class ToastManager {
   }
 
   public show(opts: ToastOptions): void {
+    const isNarrowPortrait = typeof window !== 'undefined' && window.innerWidth <= 600;
     const isCompactViewport =
       typeof window !== 'undefined' &&
       (window.innerWidth <= 900 || window.innerHeight <= 500);
-    const maxVisibleToasts = isCompactViewport ? 2 : 4;
+    const maxVisibleToasts = isNarrowPortrait ? 1 : isCompactViewport ? 2 : 4;
     while (
       this.container.children.length >= maxVisibleToasts &&
       this.container.firstElementChild

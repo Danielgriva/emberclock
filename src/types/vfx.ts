@@ -61,6 +61,15 @@ export interface LightSource {
   pulseSpeed?: number;
 }
 
+export interface ImpactFrameOptions {
+  color?: string;
+  secondaryColor?: string;
+  intensity?: number;
+  durationSec?: number;
+  radialLines?: number;
+  chromaticOffset?: number;
+}
+
 export interface IVFXManager {
   spawnBurst(options: VFXBurstOptions): void;
   spawnSlashTrail(options: SlashTrailOptions): void;
@@ -75,6 +84,16 @@ export interface IVFXManager {
   addScreenShake(trauma: number, direction?: Vec2): void;
   triggerHitStop(durationSec: number): void;
   triggerFlash(color: string, alpha?: number, duration?: number): void;
+  triggerImpactFrame?(options?: ImpactFrameOptions): void;
+  pushRibbonPoint?(
+    id: string,
+    x: number,
+    y: number,
+    width?: number,
+    life?: number,
+    color?: string,
+    coreColor?: string,
+  ): void;
   setDynamicLights(lights: LightSource[]): void;
   getShakeOffset(): Vec2;
   isHitStopped(): boolean;
@@ -86,6 +105,7 @@ export interface IVFXManager {
     width: number,
     height: number,
     ambientAlpha?: number,
+    dpr?: number,
   ): void;
   clear(): void;
 }

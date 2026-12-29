@@ -4,21 +4,24 @@
  * and Full-Screen Chrono Post-Process Moods.
  */
 
-import type { LightSource } from '../types/vfx';
+import type { ImpactFrameOptions, LightSource } from '../types/vfx';
 import { VFX_PALETTE } from './ParticleSystem';
 
-export type { LightSource };
+export type { ImpactFrameOptions, LightSource };
 
-export type TelegraphShape = 'circle' | 'line' | 'cone';
+export type TelegraphShape = 'circle' | 'line' | 'cone' | 'ring';
 
 export interface TelegraphDescriptor {
+  id?: string;
   shape: TelegraphShape;
   x: number;
   y: number;
   /** Fill progress in [0, 1] (0 = start warning, 1 = imminent impact). */
   progress: number;
-  /** Circle radius or Cone radius. */
+  /** Circle radius, Ring outer radius, or Cone radius. */
   radius?: number;
+  /** Inner safe-zone radius for 'ring' telegraphs. */
+  innerRadius?: number;
   /** Line length in world px. */
   length?: number;
   /** Line beam width in world px. */
@@ -29,6 +32,7 @@ export interface TelegraphDescriptor {
   spread?: number;
   color?: string;
   accentColor?: string;
+  highContrast?: boolean;
 }
 
 export interface TimedTelegraphOptions {
@@ -37,12 +41,14 @@ export interface TimedTelegraphOptions {
   y: number;
   duration: number;
   radius?: number;
+  innerRadius?: number;
   length?: number;
   width?: number;
   angle?: number;
   spread?: number;
   color?: string;
   accentColor?: string;
+  highContrast?: boolean;
 }
 
 interface ActiveTimedTelegraph extends TimedTelegraphOptions {
@@ -55,6 +61,7 @@ export interface StasisZoneVisual {
   radius: number;
   /** Remaining duration ratio in [0, 1]. */
   remainingRatio: number;
+  owner?: 'player' | 'boss';
 }
 
 interface ScreenFlash {
@@ -62,6 +69,17 @@ interface ScreenFlash {
   intensity: number;
   age: number;
   duration: number;
+}
+
+interface ActiveImpactFrame {
+  color: string;
+  secondaryColor: string;
+  intensity: number;
+  age: number;
+  duration: number;
+  radialLines: number;
+  chromaticOffset: number;
+  seed: number;
 }
 
 const TWO_PI = Math.PI * 2;
@@ -93,6 +111,8 @@ function rgba(hex: string, alpha: number): string {
 }
 
 export class LightingOverlay {
+  private static readonly MAX_FRAME_TELEGRAPHS = 96;
+
   private staticLights: LightSource[] = [];
   private dynamicLights: LightSource[] = [];
   private timedTelegraphs: ActiveTimedTelegraph[] = [];
@@ -114,7 +134,11 @@ export class LightingOverlay {
   private lowHealthRatio = 0;
 
   private baseVignetteAlpha = 0.32;
+  private highContrastTelegraphs = false;
+  private reducedMotion = false;
   private flash: ScreenFlash | null = null;
+  private impactFrame: ActiveImpactFrame | null = null;
+  private impactSeed = 1;
 
   public clear(): void {
     this.dynamicLights.length = 0;
@@ -129,6 +153,33 @@ export class LightingOverlay {
     this.lowHealthTarget = 0;
     this.lowHealthRatio = 0;
     this.flash = null;
+    this.impactFrame = null;
+  }
+
+  public setHighContrastTelegraphs(enabled: boolean): void {
+    this.highContrastTelegraphs = enabled;
+  }
+
+  public setReducedMotion(enabled: boolean): void {
+    this.reducedMotion = enabled;
+  }
+
+  public getFrameTelegraphCount(): number {
+    return this.frameTelegraphs.length;
+  }
+
+  public triggerImpactFrame(opts: ImpactFrameOptions = {}): void {
+    this.impactSeed += 1;
+    this.impactFrame = {
+      color: opts.color ?? VFX_PALETTE.solarGold,
+      secondaryColor: opts.secondaryColor ?? VFX_PALETTE.emberVermilion,
+      intensity: Math.max(0.1, Math.min(1, opts.intensity ?? 0.85)),
+      age: 0,
+      duration: Math.max(0.06, opts.durationSec ?? 0.16),
+      radialLines: Math.max(8, Math.min(28, Math.round(opts.radialLines ?? 18))),
+      chromaticOffset: Math.max(2, Math.min(18, opts.chromaticOffset ?? 7)),
+      seed: this.impactSeed,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -193,6 +244,17 @@ export class LightingOverlay {
   }
 
   public pushTelegraph(telegraph: TelegraphDescriptor): void {
+    if (telegraph.id) {
+      for (let i = 0; i < this.frameTelegraphs.length; i++) {
+        if (this.frameTelegraphs[i].id === telegraph.id) {
+          this.frameTelegraphs[i] = telegraph;
+          return;
+        }
+      }
+    }
+    if (this.frameTelegraphs.length >= LightingOverlay.MAX_FRAME_TELEGRAPHS) {
+      this.frameTelegraphs.shift();
+    }
     this.frameTelegraphs.push(telegraph);
   }
 
@@ -298,6 +360,14 @@ export class LightingOverlay {
       }
     }
 
+    // Update chromatic-split / speedline impact frame
+    if (this.impactFrame) {
+      this.impactFrame.age += dt;
+      if (this.impactFrame.age >= this.impactFrame.duration) {
+        this.impactFrame = null;
+      }
+    }
+
     // Advance timed boss telegraphs
     let write = 0;
     for (let i = 0; i < this.timedTelegraphs.length; i++) {
@@ -314,7 +384,7 @@ export class LightingOverlay {
   // WORLD-SPACE RENDERING
   // ---------------------------------------------------------------------------
 
-  /** Renders active Chrono Stasis ground clockwork seals. */
+  /** Renders active Chrono Stasis ground clockwork seals (player amber vs. boss Undertow vortex). */
   public renderStasisZones(ctx: CanvasRenderingContext2D): void {
     if (this.stasisZones.length === 0) return;
 
@@ -325,8 +395,74 @@ export class LightingOverlay {
       if (fade <= 0.01 || z.radius <= 2) continue;
 
       const pulse = 0.88 + 0.12 * Math.sin(this.time * 4.5 + i);
+      const isBossPool = z.owner === 'boss';
 
-      // Soft warm stasis amber floor pool
+      if (isBossPool) {
+        // Hostile Boss Undertow Time-Freeze pool (verdigris center -> seafoam -> crimson danger rim)
+        ctx.globalCompositeOperation = 'source-over';
+        const grad = ctx.createRadialGradient(z.x, z.y, 0, z.x, z.y, z.radius);
+        grad.addColorStop(0, rgba(VFX_PALETTE.verdigrisTeal, 0.24 * fade * pulse));
+        grad.addColorStop(0.68, rgba(VFX_PALETTE.oxidizedSeafoam, 0.16 * fade));
+        grad.addColorStop(0.95, rgba(VFX_PALETTE.moltenCrimson, 0.22 * fade));
+        grad.addColorStop(1, rgba(VFX_PALETTE.moltenCrimson, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(z.x, z.y, z.radius, 0, TWO_PI);
+        ctx.fill();
+
+        ctx.save();
+        ctx.translate(z.x, z.y);
+
+        // Counter-clockwise dashed danger rim
+        ctx.save();
+        ctx.rotate(-this.time * 1.4);
+        ctx.strokeStyle = rgba(VFX_PALETTE.emberVermilion, 0.86 * fade);
+        ctx.lineWidth = 2.8;
+        ctx.setLineDash([12, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, z.radius, 0, TWO_PI);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // Duration progress arc in seafoam
+        ctx.strokeStyle = rgba(VFX_PALETTE.oxidizedSeafoam, 0.85 * fade);
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.arc(
+          0,
+          0,
+          z.radius - 5,
+          -Math.PI * 0.5,
+          -Math.PI * 0.5 + TWO_PI * Math.max(0, Math.min(1, z.remainingRatio)),
+        );
+        ctx.stroke();
+
+        // Concentric water-clock undertow vortex arcs & inward chevron ticks
+        ctx.rotate(-this.time * 0.95);
+        ctx.strokeStyle = rgba(VFX_PALETTE.oxidizedSeafoam, 0.62 * fade);
+        ctx.lineWidth = 1.6;
+        for (let k = 0; k < 4; k++) {
+          const baseA = (k / 4) * TWO_PI;
+          ctx.beginPath();
+          ctx.arc(0, 0, z.radius * (0.34 + (k % 2) * 0.26), baseA, baseA + Math.PI * 0.55);
+          ctx.stroke();
+        }
+        for (let t = 0; t < 8; t++) {
+          const a = (t / 8) * TWO_PI;
+          const rOuter = z.radius * 0.92;
+          const rInner = z.radius * 0.78;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * rOuter, Math.sin(a) * rOuter);
+          ctx.lineTo(Math.cos(a + 0.08) * rInner, Math.sin(a + 0.08) * rInner);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+        continue;
+      }
+
+      // Friendly Player Chrono Stasis amber clockwork dome
       ctx.globalCompositeOperation = 'lighter';
       const grad = ctx.createRadialGradient(z.x, z.y, 0, z.x, z.y, z.radius);
       grad.addColorStop(0, rgba(VFX_PALETTE.stasisAmber, 0.16 * fade * pulse));
@@ -389,8 +525,11 @@ export class LightingOverlay {
     ctx.restore();
   }
 
-  /** Renders pulsing crimson-amber boss danger telegraphs (circle, laser line, cone sweep). */
-  public renderTelegraphs(ctx: CanvasRenderingContext2D): void {
+  /** Renders pulsing crimson-amber boss danger telegraphs (circle, ring, laser line, cone sweep). */
+  public renderTelegraphs(
+    ctx: CanvasRenderingContext2D,
+    highContrast: boolean = this.highContrastTelegraphs,
+  ): void {
     if (this.timedTelegraphs.length === 0 && this.frameTelegraphs.length === 0) {
       return;
     }
@@ -398,30 +537,43 @@ export class LightingOverlay {
     ctx.save();
     for (let i = 0; i < this.timedTelegraphs.length; i++) {
       const tg = this.timedTelegraphs[i];
-      this.drawTelegraph(ctx, {
-        shape: tg.shape,
-        x: tg.x,
-        y: tg.y,
-        progress: Math.min(1, tg.elapsed / tg.duration),
-        radius: tg.radius,
-        length: tg.length,
-        width: tg.width,
-        angle: tg.angle,
-        spread: tg.spread,
-        color: tg.color,
-        accentColor: tg.accentColor,
-      });
+      this.drawTelegraph(
+        ctx,
+        {
+          shape: tg.shape,
+          x: tg.x,
+          y: tg.y,
+          progress: Math.min(1, tg.elapsed / tg.duration),
+          radius: tg.radius,
+          innerRadius: tg.innerRadius,
+          length: tg.length,
+          width: tg.width,
+          angle: tg.angle,
+          spread: tg.spread,
+          color: tg.color,
+          accentColor: tg.accentColor,
+          highContrast: tg.highContrast,
+        },
+        highContrast,
+      );
     }
     for (let i = 0; i < this.frameTelegraphs.length; i++) {
-      this.drawTelegraph(ctx, this.frameTelegraphs[i]);
+      this.drawTelegraph(ctx, this.frameTelegraphs[i], highContrast);
     }
     ctx.restore();
   }
 
-  private drawTelegraph(ctx: CanvasRenderingContext2D, tg: TelegraphDescriptor): void {
+  private drawTelegraph(
+    ctx: CanvasRenderingContext2D,
+    tg: TelegraphDescriptor,
+    defaultHighContrast: boolean,
+  ): void {
     const p = Math.max(0, Math.min(1, tg.progress));
-    const dangerColor = tg.color ?? VFX_PALETTE.emberVermilion;
-    const accentColor = tg.accentColor ?? VFX_PALETTE.stasisAmber;
+    const hc = tg.highContrast ?? defaultHighContrast;
+    const dangerColor = hc ? '#FF4C20' : (tg.color ?? VFX_PALETTE.emberVermilion);
+    const accentColor = hc ? '#FFE876' : (tg.accentColor ?? VFX_PALETTE.stasisAmber);
+    const fillBoost = hc ? 0.08 : 0;
+    const strokeBoost = hc ? 1.2 : 0;
     const pulse = 0.72 + 0.28 * Math.sin(this.time * (10 + p * 14));
     const imminentFlash = p > 0.85 ? (p - 0.85) / 0.15 : 0;
 
@@ -432,7 +584,7 @@ export class LightingOverlay {
       const r = Math.max(12, tg.radius ?? 90);
 
       // Base danger zone fill
-      ctx.fillStyle = rgba(dangerColor, (0.14 + p * 0.14) * pulse);
+      ctx.fillStyle = rgba(dangerColor, (0.14 + fillBoost + p * 0.14) * pulse);
       ctx.beginPath();
       ctx.arc(0, 0, r, 0, TWO_PI);
       ctx.fill();
@@ -440,25 +592,34 @@ export class LightingOverlay {
       // Expanding fill progress disc
       ctx.fillStyle = rgba(
         imminentFlash > 0.4 ? VFX_PALETTE.parchmentIvory : accentColor,
-        0.18 + p * 0.28,
+        0.18 + fillBoost * 0.6 + p * 0.28,
       );
       ctx.beginPath();
       ctx.arc(0, 0, r * p, 0, TWO_PI);
       ctx.fill();
 
       // Progress wave leading rim
-      ctx.strokeStyle = rgba(accentColor, 0.88);
-      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = rgba(accentColor, 0.9);
+      ctx.lineWidth = 2.2 + strokeBoost * 0.6;
       ctx.beginPath();
       ctx.arc(0, 0, r * p, 0, TWO_PI);
       ctx.stroke();
 
+      // High-contrast obsidian backing stroke for razor legibility
+      if (hc) {
+        ctx.strokeStyle = 'rgba(12, 10, 9, 0.85)';
+        ctx.lineWidth = 4.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, TWO_PI);
+        ctx.stroke();
+      }
+
       // Outer dashed danger perimeter
       ctx.strokeStyle = rgba(
         imminentFlash > 0.5 ? VFX_PALETTE.parchmentIvory : dangerColor,
-        0.85 * pulse,
+        (hc ? 0.96 : 0.85) * pulse,
       );
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.6 + strokeBoost;
       ctx.setLineDash([10, 6]);
       ctx.lineDashOffset = -this.time * 42;
       ctx.beginPath();
@@ -467,13 +628,75 @@ export class LightingOverlay {
       ctx.setLineDash([]);
 
       // Clockwork cardinal danger ticks
-      ctx.strokeStyle = rgba(accentColor, 0.75);
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = rgba(accentColor, 0.78);
+      ctx.lineWidth = 2 + strokeBoost * 0.4;
       for (let k = 0; k < 8; k++) {
         const a = (k / 8) * TWO_PI + this.time * 0.4;
         ctx.beginPath();
         ctx.moveTo(Math.cos(a) * (r - 8), Math.sin(a) * (r - 8));
         ctx.lineTo(Math.cos(a) * (r + 3), Math.sin(a) * (r + 3));
+        ctx.stroke();
+      }
+    } else if (tg.shape === 'ring') {
+      const outerR = Math.max(24, tg.radius ?? 140);
+      const innerR = Math.max(0, Math.min(outerR - 10, tg.innerRadius ?? outerR * 0.55));
+
+      // Annular danger band (evenodd leaves safe eye clear)
+      ctx.fillStyle = rgba(dangerColor, (0.16 + fillBoost + p * 0.14) * pulse);
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, TWO_PI);
+      if (innerR > 1) {
+        ctx.moveTo(innerR, 0);
+        ctx.arc(0, 0, innerR, 0, TWO_PI, true);
+      }
+      ctx.fill('evenodd');
+
+      // Expanding charge ring from innerR -> outerR
+      const chargeR = innerR + (outerR - innerR) * p;
+      ctx.strokeStyle = rgba(
+        imminentFlash > 0.4 ? VFX_PALETTE.parchmentIvory : accentColor,
+        0.92,
+      );
+      ctx.lineWidth = 3.0 + strokeBoost;
+      ctx.beginPath();
+      ctx.arc(0, 0, chargeR, 0, TWO_PI);
+      ctx.stroke();
+
+      // Outer danger rim
+      if (hc) {
+        ctx.strokeStyle = 'rgba(12, 10, 9, 0.82)';
+        ctx.lineWidth = 4.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, outerR, 0, TWO_PI);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = rgba(dangerColor, 0.92 * pulse);
+      ctx.lineWidth = 2.6 + strokeBoost;
+      ctx.setLineDash([12, 6]);
+      ctx.lineDashOffset = -this.time * 48;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, TWO_PI);
+      ctx.stroke();
+
+      // Inner safe-zone rim
+      if (innerR > 1) {
+        ctx.strokeStyle = rgba(VFX_PALETTE.oxidizedSeafoam, 0.85);
+        ctx.lineWidth = 2.0 + strokeBoost * 0.5;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, innerR, 0, TWO_PI);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // 12 radial clock ticks around outer rim
+      ctx.strokeStyle = rgba(accentColor, 0.78);
+      ctx.lineWidth = 1.8;
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * TWO_PI + this.time * 0.25;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * (outerR - 9), Math.sin(a) * (outerR - 9));
+        ctx.lineTo(Math.cos(a) * (outerR + 3), Math.sin(a) * (outerR + 3));
         ctx.stroke();
       }
     } else if (tg.shape === 'line') {
@@ -482,28 +705,38 @@ export class LightingOverlay {
       ctx.rotate(tg.angle ?? 0);
 
       // Outer danger corridor
-      ctx.fillStyle = rgba(dangerColor, (0.14 + p * 0.14) * pulse);
+      ctx.fillStyle = rgba(dangerColor, (0.14 + fillBoost + p * 0.14) * pulse);
       ctx.fillRect(0, -halfW, len, halfW * 2);
 
       // Inner expanding charge progress bar
       const fillHalfW = halfW * p;
       ctx.fillStyle = rgba(
         imminentFlash > 0.4 ? VFX_PALETTE.parchmentIvory : accentColor,
-        0.24 + p * 0.42,
+        0.24 + fillBoost * 0.6 + p * 0.42,
       );
       ctx.fillRect(0, -fillHalfW, len, fillHalfW * 2);
 
       // Center core laser sightline
       ctx.strokeStyle = rgba(VFX_PALETTE.parchmentIvory, 0.5 + p * 0.48);
-      ctx.lineWidth = 1.4 + p * 1.6;
+      ctx.lineWidth = 1.4 + p * 1.6 + strokeBoost * 0.4;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(len, 0);
       ctx.stroke();
 
       // Pulsing danger rails
-      ctx.strokeStyle = rgba(dangerColor, 0.9 * pulse);
-      ctx.lineWidth = 2.2;
+      if (hc) {
+        ctx.strokeStyle = 'rgba(12, 10, 9, 0.85)';
+        ctx.lineWidth = 4.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -halfW);
+        ctx.lineTo(len, -halfW);
+        ctx.moveTo(0, halfW);
+        ctx.lineTo(len, halfW);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = rgba(dangerColor, (hc ? 0.98 : 0.9) * pulse);
+      ctx.lineWidth = 2.2 + strokeBoost;
       ctx.setLineDash([14, 8]);
       ctx.lineDashOffset = -this.time * 90;
       ctx.beginPath();
@@ -522,7 +755,7 @@ export class LightingOverlay {
       const endA = angle + halfSpread;
 
       // Full cone footprint
-      ctx.fillStyle = rgba(dangerColor, (0.14 + p * 0.14) * pulse);
+      ctx.fillStyle = rgba(dangerColor, (0.14 + fillBoost + p * 0.14) * pulse);
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.arc(0, 0, r, startA, endA);
@@ -532,7 +765,7 @@ export class LightingOverlay {
       // Radial fill progress sweep
       ctx.fillStyle = rgba(
         imminentFlash > 0.4 ? VFX_PALETTE.parchmentIvory : accentColor,
-        0.2 + p * 0.34,
+        0.2 + fillBoost * 0.6 + p * 0.34,
       );
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -541,8 +774,17 @@ export class LightingOverlay {
       ctx.fill();
 
       // Crisp perimeter wedge outline
-      ctx.strokeStyle = rgba(dangerColor, 0.88 * pulse);
-      ctx.lineWidth = 2.4;
+      if (hc) {
+        ctx.strokeStyle = 'rgba(12, 10, 9, 0.82)';
+        ctx.lineWidth = 4.4;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, r, startA, endA);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      ctx.strokeStyle = rgba(dangerColor, (hc ? 0.98 : 0.88) * pulse);
+      ctx.lineWidth = 2.4 + strokeBoost;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.arc(0, 0, r, startA, endA);
@@ -550,8 +792,8 @@ export class LightingOverlay {
       ctx.stroke();
 
       // Leading progress arc
-      ctx.strokeStyle = rgba(VFX_PALETTE.parchmentIvory, 0.82);
-      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = rgba(VFX_PALETTE.parchmentIvory, 0.85);
+      ctx.lineWidth = 2.2 + strokeBoost * 0.4;
       ctx.beginPath();
       ctx.arc(0, 0, r * p, startA, endA);
       ctx.stroke();
@@ -626,11 +868,16 @@ export class LightingOverlay {
     width: number,
     height: number,
     ambientAlpha = 0,
+    dpr?: number,
   ): void {
     if (width <= 0 || height <= 0) return;
 
     ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Preserve caller's HiDPI/DPR transform by default (fixes D-01 2x quadrant clipping);
+    // only apply explicit setTransform when caller supplies a positive finite `dpr`.
+    if (dpr !== undefined && Number.isFinite(dpr) && dpr > 0) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
 
     const cx = width * 0.5;
     const cy = height * 0.5;
@@ -676,6 +923,69 @@ export class LightingOverlay {
         ctx.fillStyle = rgba(this.flash.color, alpha);
         ctx.fillRect(0, 0, width, height);
         ctx.restore();
+      }
+    }
+
+    // 6. Chromatic-Split & Radial Speedline Impact Frame (Parry / Cleave / Shatter / Phase Shift)
+    if (this.impactFrame) {
+      this.drawImpactFrame(ctx, cx, cy, maxR, this.impactFrame);
+    }
+
+    ctx.restore();
+  }
+
+  private drawImpactFrame(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    maxR: number,
+    impact: ActiveImpactFrame,
+  ): void {
+    const t = Math.max(0, Math.min(1, impact.age / impact.duration));
+    const rawEnv = t < 0.25 ? 1 : Math.pow(1 - (t - 0.25) / 0.75, 1.6);
+    const env = rawEnv * impact.intensity * (this.reducedMotion ? 0.4 : 1);
+    if (env <= 0.01) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Chromatic-split edge rings (3 horizontally offset concentric arcs)
+    const ringR = maxR * (0.72 + 0.16 * t);
+    const offset = impact.chromaticOffset * (1 - t * 0.55);
+    const channels: ReadonlyArray<{ dx: number; color: string; alpha: number; lw: number }> = [
+      { dx: -offset, color: impact.color, alpha: 0.42 * env, lw: 3.2 },
+      { dx: 0, color: VFX_PALETTE.parchmentIvory, alpha: 0.34 * env, lw: 2.2 },
+      { dx: offset, color: impact.secondaryColor, alpha: 0.42 * env, lw: 3.2 },
+    ];
+    for (let i = 0; i < channels.length; i++) {
+      const ch = channels[i];
+      ctx.strokeStyle = rgba(ch.color, ch.alpha);
+      ctx.lineWidth = ch.lw;
+      ctx.beginPath();
+      ctx.arc(cx + ch.dx, cy, ringR, 0, TWO_PI);
+      ctx.stroke();
+    }
+
+    // Radial impact speedlines around perimeter (skipped under reducedMotion)
+    if (!this.reducedMotion) {
+      const count = impact.radialLines;
+      for (let i = 0; i < count; i++) {
+        const hash = Math.abs(Math.sin((i + 1) * 12.9898 + impact.seed * 78.233)) % 1;
+        const a = (i / count) * TWO_PI + (hash - 0.5) * 0.14;
+        const outerR = maxR * 1.05;
+        const innerR = maxR * (0.62 + 0.14 * hash);
+        const spread = 0.014 + hash * 0.012;
+
+        ctx.fillStyle = rgba(
+          i % 3 === 0 ? VFX_PALETTE.parchmentIvory : i % 2 === 0 ? impact.color : impact.secondaryColor,
+          (0.24 + 0.22 * hash) * env,
+        );
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR);
+        ctx.lineTo(cx + Math.cos(a - spread) * outerR, cy + Math.sin(a - spread) * outerR);
+        ctx.lineTo(cx + Math.cos(a + spread) * outerR, cy + Math.sin(a + spread) * outerR);
+        ctx.closePath();
+        ctx.fill();
       }
     }
 

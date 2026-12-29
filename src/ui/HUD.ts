@@ -70,6 +70,7 @@ export interface HudCallbacks {
   onOpenPause: () => void;
   onToggleMute: () => void;
   onToggleFullscreen?: () => void;
+  onOpenNexus?: () => void;
 }
 
 const RING_RADIUS = 23;
@@ -83,11 +84,20 @@ function formatSpeedrunTime(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
 }
 
+function getComboRankCode(combo: number): 'D' | 'C' | 'B' | 'A' | 'S' | 'SSS' {
+  if (combo >= 40) return 'SSS';
+  if (combo >= 25) return 'S';
+  if (combo >= 15) return 'A';
+  if (combo >= 8) return 'B';
+  if (combo >= 3) return 'C';
+  return 'D';
+}
+
 function getComboTierLabel(combo: number): string {
-  if (combo >= 30) return 'ZERO HOUR';
-  if (combo >= 20) return 'CLOCKWORK FURY';
-  if (combo >= 12) return 'SOLAR CADENCE';
-  if (combo >= 6) return 'ESCAPEMENT';
+  if (combo >= 40) return 'ZERO HOUR';
+  if (combo >= 25) return 'CLOCKWORK FURY';
+  if (combo >= 15) return 'SOLAR CADENCE';
+  if (combo >= 8) return 'ESCAPEMENT';
   return 'STREAK';
 }
 
@@ -125,6 +135,7 @@ export class HUD {
   private timerEl!: HTMLElement;
   private objectiveEl!: HTMLElement;
   private comboWrapEl!: HTMLElement;
+  private comboRankEl!: HTMLElement;
   private comboCountEl!: HTMLElement;
   private comboLabelEl!: HTMLElement;
 
@@ -155,6 +166,7 @@ export class HUD {
     dash: AbilitySlotEls;
     stasis: AbilitySlotEls;
     rewind: AbilitySlotEls;
+    overdrive: AbilitySlotEls;
   };
 
   // Cached values to prevent 60fps DOM thrashing
@@ -190,6 +202,7 @@ export class HUD {
   private lastParryKey = '';
   private lastStasisKey = '';
   private lastRewindKey = '';
+  private lastOverdriveHotbarKey = '';
 
   constructor(callbacks: HudCallbacks) {
     this.callbacks = callbacks;
@@ -325,17 +338,21 @@ export class HUD {
 
     appendNodes(objBar, chapRow, this.objectiveEl);
 
-    // Combo Counter
+    // Combo Counter (compact inline badge with D/C/B/A/S/SSS rank)
     this.comboWrapEl = document.createElement('div');
     this.comboWrapEl.className = 'hud-combo';
     this.comboWrapEl.id = 'hud-combo-badge';
+    this.comboRankEl = document.createElement('span');
+    this.comboRankEl.className = 'hud-combo__rank';
+    this.comboRankEl.id = 'hud-combo-rank';
+    this.comboRankEl.textContent = 'D';
     this.comboCountEl = document.createElement('span');
     this.comboCountEl.className = 'hud-combo__count';
     this.comboCountEl.textContent = '0x';
     this.comboLabelEl = document.createElement('span');
     this.comboLabelEl.className = 'hud-combo__label';
     this.comboLabelEl.textContent = 'STREAK';
-    appendNodes(this.comboWrapEl, this.comboCountEl, this.comboLabelEl);
+    appendNodes(this.comboWrapEl, this.comboRankEl, this.comboCountEl, this.comboLabelEl);
 
     // Boss HP Bar
     this.bossWrapEl = document.createElement('div');
@@ -433,6 +450,14 @@ export class HUD {
       this.callbacks.onToggleMute();
     });
 
+    if (this.callbacks.onOpenNexus) {
+      const nexusBtn = this.makeQuickBtn('btn-hud-nexus', 'N', 'Nexus', '✦', () =>
+        this.callbacks.onOpenNexus?.(),
+      );
+      nexusBtn.classList.add('hud-action-btn--desktop-only');
+      appendNodes(actions, nexusBtn);
+    }
+
     appendNodes(actions, timelineBtn, forgeBtn, codexBtn, pauseBtn, this.muteBtnEl);
 
     const canFullscreen =
@@ -498,11 +523,12 @@ export class HUD {
       '<span><kbd class="ec-keycap">RMB</kbd> Parry</span>' +
       '<span><kbd class="ec-keycap">Space</kbd> Dash</span>' +
       '<span><kbd class="ec-keycap">Q</kbd> Stasis</span>' +
-      '<span><kbd class="ec-keycap">E</kbd> Rewind</span>';
+      '<span><kbd class="ec-keycap">E</kbd> Rewind</span>' +
+      '<span><kbd class="ec-keycap">R</kbd> Overdrive</span>';
 
     appendNodes(leftBottom, this.interactBannerEl, hintStrip);
 
-    // Ability Hotbar
+    // Ability Hotbar (6 slots including [R] Overdrive)
     const hotbar = document.createElement('div');
     hotbar.className = 'hud-hotbar';
     hotbar.id = 'hud-ability-hotbar';
@@ -512,6 +538,8 @@ export class HUD {
     const dashSlot = this.createAbilitySlot('hud-ability-dash', 'Space', 'Dash', '»', false, true);
     const stasisSlot = this.createAbilitySlot('hud-ability-stasis', 'Q', 'Stasis', '⏳', true, false);
     const rewindSlot = this.createAbilitySlot('hud-ability-rewind', 'E', 'Rewind', '↺', true, false);
+    const overdriveSlot = this.createAbilitySlot('hotbar-overdrive', 'R', 'Overdrive', '✦', true, false);
+    overdriveSlot.wrap.classList.add('hud-ability--overdrive');
 
     this.abilitySlots = {
       slash: slashSlot,
@@ -519,14 +547,17 @@ export class HUD {
       dash: dashSlot,
       stasis: stasisSlot,
       rewind: rewindSlot,
+      overdrive: overdriveSlot,
     };
 
-    appendNodes(hotbar, 
+    appendNodes(
+      hotbar,
       slashSlot.wrap,
       parrySlot.wrap,
       dashSlot.wrap,
       stasisSlot.wrap,
       rewindSlot.wrap,
+      overdriveSlot.wrap,
     );
 
     const rightSpacer = document.createElement('div');
@@ -665,15 +696,19 @@ export class HUD {
       this.hpFillEl.style.width = `${(hpRatio * 100).toFixed(2)}%`;
 
       if (hpRatio > this.lagHpRatio) {
+        // Snap lag bar immediately upward on heal (no brass delay trail)
+        this.hpLagEl.style.transition = 'none';
         this.lagHpRatio = hpRatio;
         this.hpLagEl.style.width = `${(hpRatio * 100).toFixed(2)}%`;
+        void this.hpLagEl.offsetWidth;
+        this.hpLagEl.style.transition = '';
       } else {
         this.lagHpRatio = hpRatio;
         this.hpLagEl.style.width = `${(hpRatio * 100).toFixed(2)}%`;
       }
     }
 
-    // 2. Chrono Energy
+    // 2. Chrono Energy & Desktop Overdrive [R] Hotbar Ring
     const chrono = Math.max(0, Math.round(state.chrono));
     const maxChrono = Math.max(1, Math.round(state.maxChrono));
     if (
@@ -692,6 +727,26 @@ export class HUD {
       this.chronoFillEl.className = state.overdriveActive
         ? 'hud-bar-fill hud-bar-fill--overdrive'
         : 'hud-bar-fill hud-bar-fill--chrono';
+
+      const odChargeRatio = state.overdriveActive ? 1 : Math.min(1, chrono / 100);
+      const odReady = state.overdriveActive || chrono >= 100;
+      const odKey = `${state.overdriveActive}:${odReady}:${Math.round(odChargeRatio * 100)}`;
+      if (odKey !== this.lastOverdriveHotbarKey) {
+        this.lastOverdriveHotbarKey = odKey;
+        const odSlot = this.abilitySlots.overdrive;
+        odSlot.wrap.classList.toggle('is-active', state.overdriveActive);
+        odSlot.wrap.classList.toggle('is-ready', odReady && !state.overdriveActive);
+        odSlot.wrap.classList.toggle('is-cooldown', !odReady);
+        odSlot.ring.setAttribute(
+          'stroke-dashoffset',
+          (RING_CIRCUMFERENCE * (1 - odChargeRatio)).toFixed(1),
+        );
+        odSlot.nameEl.textContent = state.overdriveActive
+          ? 'ACTIVE'
+          : odReady
+            ? 'READY!'
+            : `${Math.min(99, chrono)}%`;
+      }
     }
 
     // 3. Resources & Path
@@ -731,12 +786,15 @@ export class HUD {
       this.timerEl.textContent = timerStr;
     }
 
-    // 6. Combo Counter
+    // 6. Combo Counter + Rank (D/C/B/A/S/SSS)
     if (state.comboCount !== this.lastCombo) {
       const increased = state.comboCount > this.lastCombo && state.comboCount >= 2;
       this.lastCombo = state.comboCount;
       if (state.comboCount >= 2) {
+        const rank = getComboRankCode(state.comboCount);
         this.comboWrapEl.classList.add('is-active');
+        this.comboWrapEl.setAttribute('data-rank', rank);
+        this.comboRankEl.textContent = rank;
         this.comboCountEl.textContent = `${state.comboCount}x`;
         this.comboLabelEl.textContent = getComboTierLabel(state.comboCount);
         if (increased) {

@@ -22,8 +22,12 @@ import {
   updateEnemiesAI,
   updateProjectiles,
   updateRelicRuntime,
+  getComboRank,
+  getComboRankInfo,
   getEffectiveParryWindow,
   getRelicAttackSpeedMult,
+  type ChronoDodgeInfo,
+  type HeavyCleaveInfo,
   type PlayerCombatInput,
 } from '../src/combat';
 import { RELICS } from '../src/data/relics';
@@ -463,6 +467,195 @@ describe('PlayerCombatSystem — 3-Hit Combo, Dash-Cancel, Parry & Stasis Shatte
     expect(primary.shield).toBe(0); // Shatter breaks Sentinel shield
     expect(bystander.hp).toBeLessThan(bystanderHpBefore); // AoE splash
     expect(player.hp).toBeGreaterThan(playerHpBefore); // stasis_siphon heal
+  });
+
+  it('unleashes Heavy Charge Cleave on attack release after >= 0.45s charge, shattering Sentinel shields', () => {
+    const combat = new PlayerCombatSystem();
+    const player = createPlayerState({ x: 300, y: 300 });
+    const runtime = createRelicRuntimeState();
+    const sentinel = createEnemy('shielded_sentinel', 370, 300, 1.5);
+    sentinel.facing = { x: -1, y: 0 }; // Facing player with front shield up
+    expect(sentinel.shield).toBeGreaterThan(0);
+
+    const cleaveEvents: HeavyCleaveInfo[] = [];
+
+    // Charge attackHeld for 0.50s (>= 0.45s threshold)
+    for (let i = 0; i < 10; i++) {
+      combat.update(
+        0.05,
+        { ...IDLE_INPUT, attackHeld: true },
+        {
+          player,
+          enemies: [sentinel],
+          boss: null,
+          projectiles: [],
+          stasisFields: [],
+          echoClones: [],
+          obstacles: [],
+          worldBounds: WORLD_BOUNDS,
+          relicRuntime: runtime,
+          onHeavyCleave: (info) => cleaveEvents.push(info),
+        },
+      );
+    }
+    expect(player.heavyChargeTimer).toBeGreaterThanOrEqual(0.45);
+
+    // Release attackHeld -> unleashes Heavy Charge Crucible Cleave!
+    const hpBefore = sentinel.hp;
+    const releaseRes = combat.update(
+      0.016,
+      { ...IDLE_INPUT, attackHeld: false },
+      {
+        player,
+        enemies: [sentinel],
+        boss: null,
+        projectiles: [],
+        stasisFields: [],
+        echoClones: [],
+        obstacles: [],
+        worldBounds: WORLD_BOUNDS,
+        relicRuntime: runtime,
+        onHeavyCleave: (info) => cleaveEvents.push(info),
+      },
+    );
+
+    expect(releaseRes.attacked).toBe(true);
+    expect(releaseRes.heavyCleaveTriggered).toBe(true);
+    expect(releaseRes.comboStepTriggered).toBe(3);
+    expect(releaseRes.enemiesHit).toBe(1);
+    expect(sentinel.shield).toBe(0);
+    expect(hpBefore - sentinel.hp).toBeGreaterThanOrEqual(45); // 22 * 2.2x = 48 base cleave
+    expect(cleaveEvents).toHaveLength(1);
+    expect(cleaveEvents[0].shieldsShattered).toBeGreaterThanOrEqual(1);
+  });
+
+  it('triggers Perfect Chrono Dodge (onChronoDodge) once per dash, restoring Chrono and refunding dash cooldown', () => {
+    const player = createPlayerState({ x: 300, y: 300 });
+    const runtime = createRelicRuntimeState();
+    const attacker = createEnemy('cinder_automaton', 340, 300);
+
+    // Active early dash window (dashTimer >= 0.02)
+    player.dashTimer = 0.12;
+    player.dashCooldown = 0.8;
+    player.chrono = 40;
+
+    const dodges: ChronoDodgeInfo[] = [];
+    const res1 = applyPlayerDamage(player, 25, attacker.pos, runtime, {
+      attackerEnemy: attacker,
+      enemies: [attacker],
+      onChronoDodge: (info) => dodges.push(info),
+    });
+
+    expect(res1.applied).toBe(false);
+    expect(res1.damageTaken).toBe(0);
+    expect(dodges).toHaveLength(1);
+    expect(dodges[0].chronoRestored).toBe(15);
+    expect(dodges[0].dashCooldownRefunded).toBeCloseTo(0.4, 4);
+    expect(player.chrono).toBe(55);
+    expect(player.dashCooldown).toBeCloseTo(0.4, 4);
+
+    // Second overlap during the same dash does NOT double-trigger Chrono Dodge
+    const res2 = applyPlayerDamage(player, 25, attacker.pos, runtime, {
+      attackerEnemy: attacker,
+      enemies: [attacker],
+      onChronoDodge: (info) => dodges.push(info),
+    });
+    expect(res2.applied).toBe(false);
+    expect(dodges).toHaveLength(1);
+  });
+
+  it('grants Parry Riposte window (riposteTimer) guaranteeing a 2.0x Crit counter-strike', () => {
+    const combat = new PlayerCombatSystem();
+    const player = createPlayerState({ x: 300, y: 300 });
+    const runtime = createRelicRuntimeState();
+    const dummy = createEnemy('cinder_automaton', 350, 300, 5.0);
+
+    const origRandom = Math.random;
+    Math.random = () => 0.99; // Disable random base crits so crit comes strictly from Riposte
+    try {
+      // Baseline normal Hit 1 damage
+      const hpBeforeNormal = dummy.hp;
+      const normalRes = combat.update(
+        0.016,
+        { ...IDLE_INPUT, attackPressed: true },
+        {
+          player,
+          enemies: [dummy],
+          boss: null,
+          projectiles: [],
+          stasisFields: [],
+          echoClones: [],
+          obstacles: [],
+          worldBounds: WORLD_BOUNDS,
+          relicRuntime: runtime,
+        },
+      );
+      expect(normalRes.riposteTriggered).toBe(false);
+      const normalDamage = hpBeforeNormal - dummy.hp;
+
+      // Reset swing recovery and land a Perfect Melee Parry -> opens riposteTimer
+      combat.reset();
+      player.attackTimer = 0;
+      player.attackCooldown = 0;
+      player.parryWindowTimer = 0.24;
+
+      const parryRes = applyPlayerDamage(player, 20, dummy.pos, runtime, {
+        parryable: true,
+        attackerEnemy: dummy,
+        enemies: [dummy],
+      });
+      expect(parryRes.parried).toBe(true);
+      expect(player.riposteTimer).toBeGreaterThan(0.5);
+
+      // Keep enemy in range and unleash Parry Riposte!
+      dummy.pos = { x: player.pos.x + 52, y: player.pos.y };
+      const hpBeforeRiposte = dummy.hp;
+      const riposteRes = combat.update(
+        0.016,
+        { ...IDLE_INPUT, attackPressed: true },
+        {
+          player,
+          enemies: [dummy],
+          boss: null,
+          projectiles: [],
+          stasisFields: [],
+          echoClones: [],
+          obstacles: [],
+          worldBounds: WORLD_BOUNDS,
+          relicRuntime: runtime,
+        },
+      );
+      const riposteDamage = hpBeforeRiposte - dummy.hp;
+
+      expect(riposteRes.attacked).toBe(true);
+      expect(riposteRes.riposteTriggered).toBe(true);
+      expect(player.riposteTimer).toBe(0);
+      expect(riposteDamage).toBeGreaterThanOrEqual(Math.round(normalDamage * 1.9));
+    } finally {
+      Math.random = origRandom;
+    }
+  });
+
+  it('computes Combo Rank progression across D / C / B / A / S / SSS with scaling bonuses', () => {
+    expect(getComboRank(0)).toBe('D');
+    expect(getComboRank(1)).toBe('D');
+    expect(getComboRank(2)).toBe('C');
+    expect(getComboRank(4)).toBe('C');
+    expect(getComboRank(5)).toBe('B');
+    expect(getComboRank(9)).toBe('B');
+    expect(getComboRank(10)).toBe('A');
+    expect(getComboRank(17)).toBe('A');
+    expect(getComboRank(18)).toBe('S');
+    expect(getComboRank(29)).toBe('S');
+    expect(getComboRank(30)).toBe('SSS');
+    expect(getComboRank(60)).toBe('SSS');
+
+    const tiers = [0, 2, 5, 10, 18, 30].map((n) => getComboRankInfo(n));
+    expect(tiers.map((t) => t.rank)).toEqual(['D', 'C', 'B', 'A', 'S', 'SSS']);
+    for (let i = 1; i < tiers.length; i++) {
+      expect(tiers[i].chronoRegenBonus).toBeGreaterThan(tiers[i - 1].chronoRegenBonus);
+      expect(tiers[i].shardBonus).toBeGreaterThan(tiers[i - 1].shardBonus);
+    }
   });
 });
 

@@ -18,12 +18,22 @@ export {
   type EntityRenderOptions,
 } from './EntityRenderer';
 
-export { BossRenderer } from './BossRenderer';
+export {
+  BossRenderer,
+  drawEclipseEngineEmblem,
+  ECLIPSE_ENGINE_PORTRAIT_DATA_URI,
+  ECLIPSE_ENGINE_PORTRAIT_DATA_URL,
+  type BossMirrorCloneVisual,
+  type BossRenderOptions,
+} from './BossRenderer';
 
 export {
   WorldRenderer,
+  type ChronoEchoWorldMarker,
+  type WorldAmbientBark,
   type WorldCameraView,
   type WorldInteractPrompt,
+  type WorldRenderOptions,
   type WorldRenderState,
 } from './WorldRenderer';
 

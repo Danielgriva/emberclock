@@ -14,6 +14,7 @@ import {
   createPlayerState,
   createRelicRuntimeState,
   detonateStasisTarget,
+  getComboRank,
   getShardGainMultiplier,
   resetBossRuntime,
   resetEnemyAIState,
@@ -24,6 +25,8 @@ import {
   updateProjectiles,
   updateRelicRuntime,
   type ActiveBossBeam,
+  type ChronoDodgeInfo,
+  type HeavyCleaveInfo,
   type ObstacleRect,
   type RelicRuntimeState,
 } from '../combat';
@@ -60,28 +63,36 @@ import {
 import {
   MinimapRenderer,
   WorldRenderer,
+  type ChronoEchoWorldMarker,
   type ObstacleRenderItem,
   type WorldInteractPrompt,
 } from '../render';
 import {
+  chronoAgentClient,
   createFreshSaveSlot,
   saveManager,
   type SaveSlotKey,
 } from '../services';
 import type {
+  AgentConnectionStatus,
   BossId,
   BossState,
+  BuildPresetRecord,
   ChapterId,
+  ChronoNexusState,
   ChronoPath,
+  ComboRank,
   EnemyKind,
   EnemyState,
   GameMode,
   GameSettings,
   LightSource,
+  PlayerChronicleState,
   PlayerState,
   Projectile,
   Rect,
   RunSummary,
+  SaveRevisionSummary,
   SaveSlotData,
   StasisField,
   TouchControlsMode,
@@ -91,9 +102,15 @@ import {
   UIManager,
   type ActiveOverlay,
   type BossHudState,
+  type BuildPresetView,
+  type ChronoEchoView,
+  type ChronoNexusWorldState,
+  type ChronoOracleQuery,
   type CodexStateSnapshot,
+  type DailyLeaderboardRow,
   type ForgeStateSnapshot,
   type HudStateSnapshot,
+  type PlayerChronicleView,
   type TimelineStateSnapshot,
 } from '../ui';
 import { VFX_PALETTE, vfxManager, type BiomeTheme, type VFXManager } from '../vfx';
@@ -168,6 +185,9 @@ export interface EmberclockDebugSnapshot {
   fps: number;
   cameraZoom: number;
   touchControlsVisible: boolean;
+  comboRank: ComboRank;
+  agentStatus: AgentConnectionStatus;
+  dailySunderingActive: boolean;
   bossRushActive: boolean;
   bossRushIndex: number;
   player: {
@@ -301,12 +321,27 @@ export class GameController {
   private lastMusicMood: MusicMood = 'title';
   private combatMusicHoldTimer = 0;
 
-  // Boss Rush mode state
+  // Boss Rush & Daily Sundering mode state
   private bossRushActive = false;
   private bossRushQueue: BossId[] = [];
   private bossRushIndex = 0;
   private bossRushIsFullGauntlet = false;
   private bossRushTransitionTimer = 0;
+  private dailySunderingActive = false;
+  private dailySunderingDateKey = '';
+
+  // Mobile auto-aim visual target & Echo Anchor hold tracking
+  private mobileAutoAimTarget: Vec2 | null = null;
+  private rewindAnchorPlacedForHold = false;
+
+  // Cloudflare Agents SDK v2.0 live state (ChronoNexusAgent + PlayerChronicleAgent)
+  private nexusState: ChronoNexusState | null = null;
+  private chronicleState: PlayerChronicleState | null = null;
+  private agentStatus: AgentConnectionStatus = 'disconnected';
+  private chapterEchoMarkers: ChronoEchoWorldMarker[] = [];
+  private chronicleRevisions: SaveRevisionSummary[] = [];
+  private chroniclePresets: BuildPresetRecord[] = [];
+  private readonly agentUnsubscribers: Array<() => void> = [];
 
   // Session telemetry & timers
   private runElapsedMs = 0;
@@ -384,6 +419,16 @@ export class GameController {
           this.input.triggerTouchAction(action, pressed);
         },
         onTouchReleaseAll: () => this.input.clearTouchInputs(),
+        onOpenNexus: () => this.openChronoNexusModal(),
+        onStartDailySundering: () => this.startDailySundering(),
+        onRefreshDailyLeaderboard: () => this.handleRefreshDailyLeaderboard(),
+        onLeaveEcho: (message) => this.handleLeaveChronoEcho(message),
+        onLoadChapterEchoes: () => this.handleLoadChapterEchoes(),
+        onConsultOracle: (query, onChunk) => this.handleConsultOracle(query, onChunk),
+        onRestoreRevision: (revisionId) => this.handleRestoreRevision(revisionId),
+        onSavePreset: (name) => this.handleSaveBuildPreset(name),
+        onLoadPreset: (presetId) => this.handleLoadBuildPreset(presetId),
+        onDeletePreset: (presetId) => this.handleDeleteBuildPreset(presetId),
       },
       options.mountTarget,
     );
@@ -405,6 +450,9 @@ export class GameController {
       window.addEventListener('resize', this.onResizeBound);
       window.addEventListener('keydown', this.onShortcutKeyDownBound);
     }
+
+    // Connect Cloudflare Agents SDK (ChronoNexusAgent + optional PlayerChronicleAgent)
+    this.initializeChronoAgents();
 
     // Prepare title backdrop (Chapter 1 Sunless Foundry atmospheric vista)
     this.handleResize();
@@ -447,6 +495,10 @@ export class GameController {
       window.removeEventListener('resize', this.onResizeBound);
       window.removeEventListener('keydown', this.onShortcutKeyDownBound);
     }
+    for (const unsub of this.agentUnsubscribers) {
+      unsub();
+    }
+    this.agentUnsubscribers.length = 0;
     this.input.detach();
     this.audio.dispose();
     this.ui.dispose();
@@ -530,8 +582,16 @@ export class GameController {
 
   private resizeMinimapCanvas(): void {
     if (!this.minimapCanvas) return;
-    const cssW = 174;
-    const cssH = 112;
+    const host = this.minimapCanvas.parentElement;
+    const cssW = host?.offsetWidth ?? 0;
+    const cssH = host?.offsetHeight ?? 0;
+    if (cssW <= 0 || cssH <= 0) {
+      if (this.minimapCanvas.width !== 0 || this.minimapCanvas.height !== 0) {
+        this.minimapCanvas.width = 0;
+        this.minimapCanvas.height = 0;
+      }
+      return;
+    }
     const targetW = Math.round(cssW * this.dpr);
     const targetH = Math.round(cssH * this.dpr);
     if (this.minimapCanvas.width !== targetW || this.minimapCanvas.height !== targetH) {
@@ -541,23 +601,27 @@ export class GameController {
   }
 
   // =========================================================================
-  // TITLE SCREEN, CAMPAIGN, SAVE/LOAD & BOSS RUSH FLOWS
+  // TITLE SCREEN, CAMPAIGN, SAVE/LOAD, BOSS RUSH & DAILY SUNDERING FLOWS
   // =========================================================================
 
   private prepareTitleBackdrop(): void {
     const ch1 = CHAPTER_BY_ID[1];
     this.currentChapter = ch1;
     this.bossRushActive = false;
+    this.dailySunderingActive = false;
     this.enemies = [];
     this.boss = null;
     this.projectiles = [];
     this.activeBossBeams = [];
+    this.mobileAutoAimTarget = null;
     this.chronoSystem.reset();
     this.puzzleSystem.loadChapterProps(ch1.props);
     this.vfx.clear();
+    this.vfx.lighting.clearFrameTelegraphs();
     this.vfx.camera.setBaseZoom(
       this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
     );
+    this.audio.setBiome(1);
     this.applyChapterStaticLights(ch1);
     this.vfx.camera.setBounds({
       x: 0,
@@ -573,7 +637,11 @@ export class GameController {
   public startNewChronicle(): void {
     void this.audio.unlock();
     const prevName = this.saveData.playerName || 'Kaelen';
+    const prevSyncCode = this.resolveActiveSyncCode();
     this.saveData = createFreshSaveSlot('autosave', prevName);
+    if (prevSyncCode) {
+      this.saveData.syncCode = prevSyncCode;
+    }
     this.saveData.settings = { ...this.settings };
     this.saveData.totalRuns += 1;
     addUnique(this.saveData.visitedTimelineNodes, 'node_zero_hour');
@@ -587,7 +655,9 @@ export class GameController {
     this.sessionSRanks = 0;
     this.sessionFlawlessBosses = 0;
     this.bossRushActive = false;
+    this.dailySunderingActive = false;
     this.mode = 'playing';
+    this.ui.setMode('playing');
 
     this.loadChapter(1, { preserveScore: false, showBanner: false });
     this.persistAutosave();
@@ -623,9 +693,15 @@ export class GameController {
       settings: { ...this.settings },
     };
 
+    if (this.saveData.syncCode) {
+      this.ensurePlayerChronicleConnected(this.saveData.syncCode);
+    }
+
     this.bossRushActive = false;
+    this.dailySunderingActive = false;
     this.runElapsedMs = this.saveData.totalPlayTimeMs;
     this.mode = 'playing';
+    this.ui.setMode('playing');
     this.loadChapter(this.saveData.currentChapter, {
       preserveScore: false,
       showBanner: true,
@@ -641,7 +717,9 @@ export class GameController {
     }
 
     this.bossRushActive = false;
+    this.dailySunderingActive = false;
     this.mode = 'playing';
+    this.ui.setMode('playing');
     this.saveData.currentChapter = chapterId;
 
     this.loadChapter(chapterId, { preserveScore: true, showBanner: true });
@@ -655,12 +733,14 @@ export class GameController {
   public startBossRushGauntlet(): void {
     void this.audio.unlock();
     this.bossRushActive = true;
+    this.dailySunderingActive = false;
     this.bossRushIsFullGauntlet = true;
     this.bossRushQueue = [...BOSS_RUSH_ORDER];
     this.bossRushIndex = 0;
     this.bossRushTransitionTimer = 0;
     this.runElapsedMs = 0;
     this.mode = 'boss_rush';
+    this.ui.setMode('boss_rush');
 
     this.loadBossRushStage(this.bossRushQueue[0], true);
   }
@@ -668,14 +748,44 @@ export class GameController {
   public startSingleBossDuel(bossId: BossId): void {
     void this.audio.unlock();
     this.bossRushActive = true;
+    this.dailySunderingActive = false;
     this.bossRushIsFullGauntlet = false;
     this.bossRushQueue = [bossId];
     this.bossRushIndex = 0;
     this.bossRushTransitionTimer = 0;
     this.runElapsedMs = 0;
     this.mode = 'boss_rush';
+    this.ui.setMode('boss_rush');
 
     this.loadBossRushStage(bossId, true);
+  }
+
+  public startDailySundering(): void {
+    void this.audio.unlock();
+    const challenge = this.nexusState?.dailySundering;
+    const todayKey =
+      challenge?.dateKey ?? new Date().toISOString().slice(0, 10);
+    const fallbackChapter = ((Math.floor(Date.now() / 86_400_000) % 5) + 1) as ChapterId;
+    const chapterId: ChapterId = challenge?.chapter ?? fallbackChapter;
+    const chapter = CHAPTER_BY_ID[chapterId];
+
+    this.dailySunderingActive = true;
+    this.dailySunderingDateKey = todayKey;
+    this.bossRushActive = false;
+    this.runElapsedMs = 0;
+    this.mode = 'playing';
+    this.ui.setMode('playing');
+
+    this.loadChapter(chapterId, { preserveScore: false, showBanner: true });
+    this.ui.showToast({
+      eyebrow: `Daily Sundering • ${todayKey}`,
+      title: challenge?.title ?? `${chapter.title} Trial`,
+      description:
+        challenge?.modifierLabel ??
+        `Clear ${chapter.title} and vanquish the Warden for the Daily Leaderboard!`,
+      iconSymbol: '☀',
+      durationMs: 3600,
+    });
   }
 
   private loadBossRushStage(bossId: BossId, isFirstStage: boolean): void {
@@ -690,9 +800,12 @@ export class GameController {
     this.playerCombat.reset();
     resetRelicRuntimeState(this.relicRuntime);
     this.vfx.clear();
+    this.vfx.lighting.clearFrameTelegraphs();
     this.vfx.camera.setBaseZoom(
       this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
     );
+    this.audio.setBiome(chapterId);
+    this.audio.setBossPhase(1);
 
     const arena = chapter.bossArena;
     const playerSpawn: Vec2 = {
@@ -740,6 +853,7 @@ export class GameController {
     this.enemies = [];
     this.projectiles = [];
     this.activeBossBeams = [];
+    this.mobileAutoAimTarget = null;
     this.triggeredWaveIds.clear();
     this.pendingWaveSpawns = [];
     this.puzzleSystem.loadChapterProps(
@@ -783,6 +897,9 @@ export class GameController {
       VFX_PALETTE.solarGold,
     );
 
+    this.announceAgentPresence('boss_rush');
+    void this.refreshChapterEchoes(chapterId);
+
     this.ui.showToast({
       eyebrow: this.bossRushIsFullGauntlet
         ? `Boss Rush — Bout ${this.bossRushIndex + 1} of 5`
@@ -817,9 +934,12 @@ export class GameController {
     this.playerCombat.reset();
     resetRelicRuntimeState(this.relicRuntime);
     this.vfx.clear();
+    this.vfx.lighting.clearFrameTelegraphs();
     this.vfx.camera.setBaseZoom(
       this.computeResponsiveBaseZoom(this.viewportWidth, this.viewportHeight),
     );
+    this.audio.setBiome(chapterId);
+    this.audio.setBossPhase(1);
 
     const prevScore = opts.preserveScore ? this.player.score : 0;
     const prevMaxCombo = opts.preserveScore ? this.player.maxCombo : 0;
@@ -855,6 +975,7 @@ export class GameController {
     this.boss = null;
     this.projectiles = [];
     this.activeBossBeams = [];
+    this.mobileAutoAimTarget = null;
     this.triggeredWaveIds.clear();
     this.pendingWaveSpawns = [];
     this.bossTriggered = false;
@@ -880,6 +1001,8 @@ export class GameController {
     this.vfx.camera.snapTo(this.player.pos.x, this.player.pos.y);
 
     this.setMusicMoodSafe(chapter.musicExplore);
+    this.announceAgentPresence(this.dailySunderingActive ? 'daily_sundering' : 'campaign');
+    void this.refreshChapterEchoes(chapterId);
 
     if (opts.showBanner) {
       this.ui.showChapterIntro(chapterId, 2800);
@@ -895,6 +1018,11 @@ export class GameController {
         const currentBoss = this.bossRushQueue[0] ?? 'vulkan';
         this.startSingleBossDuel(currentBoss);
       }
+      return;
+    }
+
+    if (this.dailySunderingActive) {
+      this.startDailySundering();
       return;
     }
 
@@ -914,6 +1042,7 @@ export class GameController {
     this.persistAutosave();
     this.mode = 'title';
     this.bossRushActive = false;
+    this.dailySunderingActive = false;
     this.audio.setTimeWarp(0);
     this.setMusicMoodSafe('title');
     this.prepareTitleBackdrop();
@@ -940,6 +1069,8 @@ export class GameController {
 
   private frameStep(rawDt: number, nowMs: number): void {
     this.totalTimeSec += rawDt;
+    const blockedByUi = this.ui.isBlockingGameplay();
+    this.input.setModalBlocking(blockedByUi);
     this.input.update(nowMs);
 
     if (this.mode === 'title') {
@@ -949,9 +1080,18 @@ export class GameController {
       return;
     }
 
-    const blockedByUi = this.ui.isBlockingGameplay();
-
     if (!blockedByUi && (this.mode === 'playing' || this.mode === 'boss_rush')) {
+      // Honor Gamepad Start / KeyP pause edge trigger cleanly
+      if (this.input.wasJustPressed('pause')) {
+        this.clearAllActiveInputs();
+        this.mode = 'paused';
+        this.ui.openPause();
+        this.renderFrame();
+        this.pushHudSnapshot();
+        this.input.endFrame();
+        return;
+      }
+
       const simDt = this.vfx.update(rawDt);
       this.updateGameplay(rawDt, simDt);
     } else {
@@ -1036,6 +1176,9 @@ export class GameController {
       return;
     }
 
+    // D-02 Fix: Clear per-frame danger telegraphs at the start of every active simulation tick
+    this.vfx.lighting.clearFrameTelegraphs();
+
     // Build combined obstacles (chapter geometry + currently closed puzzle gates)
     const solidGateRects = this.puzzleSystem.getSolidGateRects();
     const allObstacles: ObstacleRect[] = [
@@ -1069,17 +1212,39 @@ export class GameController {
     const isMobileAim =
       this.input.isTouchActive() || this.ui.isTouchControlsVisible();
     const moveDir = this.input.getMoveVector();
-    const aimAngle = isMobileAim
-      ? this.resolveMobileAimAngle(moveDir, inputCam)
-      : this.input.getAimAngle(this.player.pos, inputCam);
+    let aimAngle: number;
+    if (isMobileAim) {
+      aimAngle = this.resolveMobileAimAngle(moveDir, inputCam);
+    } else {
+      this.mobileAutoAimTarget = null;
+      aimAngle = this.input.getAimAngle(this.player.pos, inputCam);
+    }
     const aimDir: Vec2 = { x: Math.cos(aimAngle), y: Math.sin(aimAngle) };
     const attackPressed = this.input.consumeBuffered('attack');
+    const attackHeld = this.input.isActionHeld('attack');
+    const heavyReleaseDurationSec = this.input.consumeAttackReleaseHoldMs() / 1000;
     const dashPressed = this.input.consumeBuffered('dash');
     const parryPressed = this.input.consumeBuffered('parry');
     const stasisPressed = this.input.consumeBuffered('stasis');
     const rewindPressed = this.input.consumeBuffered('rewind');
     const interactPressed = this.input.consumeBuffered('interact');
     const overdrivePressed = this.input.wasJustPressed('overdrive');
+
+    // Hold [E] >= 420ms places an explicit Echo Anchor
+    const rewindHoldMs = this.input.getRewindHoldDurationMs();
+    if (rewindHoldMs >= 420 && !this.rewindAnchorPlacedForHold && this.player.alive) {
+      this.rewindAnchorPlacedForHold = true;
+      this.chronoSystem.setEchoAnchor(this.player, 10);
+      this.audio.playSfx('rewind_anchor', 0.85, 0.04);
+      this.vfx.spawnShockwave(this.player.pos, 56, VFX_PALETTE.verdigrisTeal, 0.3, 3);
+      this.vfx.floatingText.spawnCallout(
+        this.player.pos.x,
+        this.player.pos.y - 32,
+        'ECHO ANCHOR SET',
+      );
+    } else if (!this.input.isActionHeld('rewind')) {
+      this.rewindAnchorPlacedForHold = false;
+    }
 
     const prevPerfectParries = this.player.perfectParries;
     const prevDamageTaken = this.player.damageTaken;
@@ -1105,9 +1270,7 @@ export class GameController {
       this.tryTriggerEchoRewind(allObstacles, worldBounds);
     }
 
-    // 5. PlayerCombatSystem: movement, 3-hit combo + dash-cancel, Chrono Dash, Parry, Overdrive
-    // Pass a non-mutating view of ChronoSystem's stasis fields so PlayerCombatSystem preserves
-    // kinetic damage stacking & detonates stored damage cleanly on Stasis expiry/exit.
+    // 5. PlayerCombatSystem: movement, 3-hit combo + dash-cancel, Heavy Charge Cleave, Chrono Dash, Parry, Overdrive
     const combatStasisView: StasisField[] = this.chronoSystem
       .getStasisFields()
       .map((field) => ({
@@ -1121,12 +1284,16 @@ export class GameController {
         trappedProjectiles: field.trappedProjectiles,
       }));
 
+    const onChronoDodge = (info: ChronoDodgeInfo): void => this.handleChronoDodge(info);
+
     const combatResult = this.playerCombat.update(
       simDt,
       {
         moveDir,
         aimDir,
         attackPressed,
+        attackHeld,
+        heavyReleaseDurationSec,
         dashPressed,
         parryPressed,
         stasisPressed: false,
@@ -1143,12 +1310,25 @@ export class GameController {
         obstacles: allObstacles,
         worldBounds,
         relicRuntime: this.relicRuntime,
+        effectiveStats: this.effectiveStats,
+        chronoPath: this.saveData.chronoPath,
+        chronoSystem: this.chronoSystem,
         vfx: this.vfx,
         audio: this.audio,
+        onHeavyCleave: (info) => this.handleHeavyCleave(info),
+        onChronoDodge,
       },
     );
 
-    if (combatResult.stasisShatters > 0) {
+    if (combatResult.riposteTriggered) {
+      this.vfx.floatingText.spawnBuff(
+        this.player.pos.x,
+        this.player.pos.y - 36,
+        'PARRY RIPOSTE!',
+        VFX_PALETTE.solarGold,
+      );
+      this.triggerHaptic([16, 18, 22]);
+    } else if (combatResult.stasisShatters > 0) {
       this.triggerHaptic([22, 18, 28]);
     } else if (
       (combatResult.enemiesHit > 0 || combatResult.bossHit) &&
@@ -1219,6 +1399,7 @@ export class GameController {
       globalEnemyTimeScale,
       vfx: this.vfx,
       audio: this.audio,
+      onChronoDodge,
     });
     if (enemyAiRes.parriesTriggered > 0) {
       this.evaluateAndNotifyAchievements();
@@ -1236,11 +1417,24 @@ export class GameController {
         globalEnemyTimeScale,
         vfx: this.vfx,
         audio: this.audio,
+        onChronoDodge,
       });
 
       this.activeBossBeams = bossRes.activeBeams;
 
+      if (bossRes.spawnedBossStasisFields && bossRes.spawnedBossStasisFields.length > 0) {
+        for (const sf of bossRes.spawnedBossStasisFields) {
+          this.chronoSystem.addBossStasisField(
+            sf.pos,
+            sf.radius,
+            sf.durationSec,
+            sf.slowFactor,
+          );
+        }
+      }
+
       if (bossRes.phaseChanged) {
+        this.audio.setBossPhase(bossRes.newPhase);
         this.audio.duckMusic(0.5, 0.55);
         this.triggerHaptic([30, 30, 42]);
       }
@@ -1280,6 +1474,7 @@ export class GameController {
       globalEnemyTimeScale,
       vfx: this.vfx,
       audio: this.audio,
+      onChronoDodge,
     });
     this.processKilledEnemies(projRes.enemiesKilled);
     if (projRes.bossDefeated && this.boss) {
@@ -1318,6 +1513,35 @@ export class GameController {
     );
   }
 
+  private handleHeavyCleave(info: HeavyCleaveInfo): void {
+    this.triggerHaptic([18, 16, 26]);
+    this.vfx.floatingText.spawnBuff(
+      info.pos.x,
+      info.pos.y - 34,
+      info.shieldsShattered > 0 ? 'GUARD SHATTERED!' : 'CRUCIBLE CLEAVE!',
+      VFX_PALETTE.solarGold,
+    );
+    if (info.shieldsShattered > 0) {
+      this.vfx.spawnShockwave(info.pos, info.range * 0.9, VFX_PALETTE.solarGold, 0.32, 5);
+      this.audio.playSfx('stasis_shatter', 0.85, 0.06);
+    }
+  }
+
+  private handleChronoDodge(info: ChronoDodgeInfo): void {
+    this.audio.playSfx('chrono_dodge', 0.92, 0.04);
+    this.vfx.camera.triggerSlowMo(0.35, 0.2, 5.2);
+    this.vfx.camera.pulseZoom(1.06, 0.16, 0.08);
+    this.vfx.triggerFlash(VFX_PALETTE.verdigrisTeal, 0.34, 0.16);
+    this.vfx.spawnShockwave(info.pos, 86, VFX_PALETTE.verdigrisTeal, 0.3, 4);
+    this.vfx.floatingText.spawnBuff(
+      info.pos.x,
+      info.pos.y - 36,
+      'CHRONO DODGE!',
+      VFX_PALETTE.verdigrisTeal,
+    );
+    this.triggerHaptic([10, 18, 14]);
+  }
+
   // =========================================================================
   // SMART MOBILE AUTO-AIM & CHRONO POWERS (STASIS & ECHO REWIND)
   // =========================================================================
@@ -1332,6 +1556,7 @@ export class GameController {
 
     let bestScore = Infinity;
     let bestAngle: number | null = null;
+    let bestPos: Vec2 | null = null;
 
     const considerTarget = (tx: number, ty: number): void => {
       const dx = tx - px;
@@ -1348,6 +1573,7 @@ export class GameController {
       if (score < bestScore) {
         bestScore = score;
         bestAngle = Math.atan2(dy, dx);
+        bestPos = { x: tx, y: ty };
       }
     };
 
@@ -1360,6 +1586,8 @@ export class GameController {
     if (this.boss && this.boss.state !== 'defeated' && this.boss.hp > 0) {
       considerTarget(this.boss.pos.x, this.boss.pos.y);
     }
+
+    this.mobileAutoAimTarget = bestPos;
 
     if (bestAngle !== null) {
       return bestAngle;
@@ -1832,6 +2060,7 @@ export class GameController {
       addUnique(this.saveData.unlockedCodex, bossId);
 
       this.setMusicMoodSafe(ch.musicBoss);
+      this.audio.setBossPhase(1);
       this.audio.playSfx('boss_roar', 0.95, 0.03);
       this.vfx.camera.pulseZoom(1.09, 0.55, 0.14);
       this.vfx.camera.addTrauma(0.55);
@@ -1842,6 +2071,7 @@ export class GameController {
         `${this.boss.name.toUpperCase()}`,
         VFX_PALETTE.solarGold,
       );
+      this.announceAgentPresence('boss_fight');
     };
 
     const preBossScene = getDialogueSceneById(ch.preBossSceneId);
@@ -1859,6 +2089,7 @@ export class GameController {
     this.boss.state = 'defeated';
     this.boss.telegraphKind = 'none';
     this.activeBossBeams = [];
+    this.vfx.lighting.clearFrameTelegraphs();
 
     const spec = BESTIARY_BY_ID[this.boss.bossId];
     const shardMult = getShardGainMultiplier(this.player);
@@ -1904,6 +2135,87 @@ export class GameController {
 
   private finalizeBossVictory(): void {
     if (!this.boss) return;
+
+    // Daily Sundering flow
+    if (this.dailySunderingActive) {
+      const ch = this.currentChapter;
+      const challenge = this.nexusState?.dailySundering;
+      const bonusShards = challenge?.bonusShards ?? 120;
+      const targetParMs = challenge?.targetTimeMs ?? ch.parTimeMs;
+
+      this.player.emberShards += bonusShards;
+      const gradeRes = this.progression.evaluateGrade({
+        clearTimeMs: this.runElapsedMs,
+        parTimeMs: targetParMs,
+        damageTaken: this.player.damageTaken,
+        perfectParries: this.player.perfectParries,
+        maxCombo: this.player.maxCombo,
+      });
+      const finalScore =
+        this.player.score +
+        this.progression.calculateScore({
+          clearTimeMs: this.runElapsedMs,
+          parTimeMs: targetParMs,
+          damageTaken: this.player.damageTaken,
+          perfectParries: this.player.perfectParries,
+          maxCombo: this.player.maxCombo,
+        });
+
+      const endingId = resolveEndingId(this.saveData.pathAffinity);
+      const summary: RunSummary = {
+        mode: 'speedrun',
+        victory: true,
+        playerName: this.saveData.playerName || 'Kaelen',
+        score: finalScore,
+        timeMs: Math.round(this.runElapsedMs),
+        grade: gradeRes.grade,
+        ending: endingId,
+        chronoPath: this.saveData.chronoPath,
+        chaptersCleared: 1,
+        relicsCount: this.saveData.unlockedRelics.length,
+        bossesDefeated: 1,
+        maxCombo: this.player.maxCombo,
+        perfectParries: this.player.perfectParries,
+        damageTaken: this.player.damageTaken,
+        echoesUsed: this.player.echoesTriggered,
+        completedAt: new Date().toISOString(),
+      };
+
+      this.dailySunderingActive = false;
+      this.evaluateAndNotifyAchievements();
+      this.syncSaveDataFromLiveState();
+      this.persistAutosave();
+
+      // Submit to ChronoNexus Daily Sundering Leaderboard + Live Run Feed + Personal Journal
+      void chronoAgentClient
+        .submitDailyRun({
+          playerName: summary.playerName,
+          dateKey: this.dailySunderingDateKey || undefined,
+          score: summary.score,
+          timeMs: summary.timeMs,
+          grade: summary.grade,
+          chronoPath: summary.chronoPath,
+          relicsCount: summary.relicsCount,
+        })
+        .then((res) => {
+          if (res?.ok) {
+            this.ui.showToast({
+              eyebrow: `Daily Sundering • Rank #${res.entry.rank}`,
+              title: 'Chronicle Recorded',
+              description: `Submitted to today's Daily Leaderboard (${res.totalToday} runs today).`,
+              iconSymbol: '☀',
+              durationMs: 3600,
+            });
+          }
+        });
+      this.reportRunToChronoAgents(summary);
+
+      this.clearAllActiveInputs();
+      this.setMusicMoodSafe('victory');
+      this.mode = 'victory';
+      this.ui.showVictory(summary);
+      return;
+    }
 
     // Boss Rush flow
     if (this.bossRushActive) {
@@ -1966,6 +2278,8 @@ export class GameController {
         echoesUsed: this.player.echoesTriggered,
         completedAt: new Date().toISOString(),
       };
+
+      this.reportRunToChronoAgents(summary);
 
       this.clearAllActiveInputs();
       this.setMusicMoodSafe('victory');
@@ -2108,6 +2422,8 @@ export class GameController {
       completedAt: new Date().toISOString(),
     };
 
+    this.reportRunToChronoAgents(summary);
+
     this.clearAllActiveInputs();
     this.setMusicMoodSafe('victory');
     this.mode = 'victory';
@@ -2117,6 +2433,7 @@ export class GameController {
   private handlePlayerDeath(): void {
     this.playerDeathHandled = true;
     this.clearAllActiveInputs();
+    this.vfx.lighting.clearFrameTelegraphs();
     this.audio.setTimeWarp(0);
     this.audio.playSfx('game_over', 0.95, 0.02);
     this.audio.duckMusic(1.5, 0.35);
@@ -2235,7 +2552,7 @@ export class GameController {
       this.effectiveStats,
       preserveHpRatio,
     );
-    syncPlayerRelicCaps(this.player, this.relicRuntime);
+    syncPlayerRelicCaps(this.player, this.relicRuntime, this.effectiveStats);
   }
 
   private handlePurchaseUpgrade(trackId: UpgradeTrackId): boolean {
@@ -2559,6 +2876,8 @@ export class GameController {
 
     const cam = this.vfx.camera.getState();
     const obstacles: readonly ObstacleRenderItem[] = this.currentChapter.obstacles;
+    const isTouchMode =
+      this.input.isTouchActive() || this.ui.isTouchControlsVisible();
     const activePrompt = this.puzzleSystem.getActiveInteractPrompt();
     const worldPrompt: WorldInteractPrompt | null =
       this.mode !== 'title' && activePrompt
@@ -2568,6 +2887,12 @@ export class GameController {
             label: activePrompt.label,
           }
         : null;
+
+    const activeRift = this.nexusState?.activeRift;
+    const activeRiftTint =
+      activeRift && activeRift.chapterFocus === this.currentChapter.id
+        ? activeRift.accentColor
+        : (activeRift?.accentColor ?? null);
 
     this.worldRenderer.render(ctx, this.viewportWidth, this.viewportHeight, {
       chapterId: this.currentChapter.id,
@@ -2598,6 +2923,19 @@ export class GameController {
       interactPrompt: worldPrompt,
       autoInteractPrompt: false,
       highContrastTelegraphs: this.settings.highContrastTelegraphs,
+      renderOptions: {
+        isTouchMode,
+        chronoEchoes: this.mode !== 'title' ? this.chapterEchoMarkers : [],
+        autoAimTarget: isTouchMode ? this.mobileAutoAimTarget : null,
+        bossGateLocked: this.puzzleSystem.getSolidGateRects().length > 0,
+        activeRiftTint: this.mode !== 'title' ? activeRiftTint : null,
+        chronoPath: this.saveData.chronoPath,
+        stasisStoredDamage: this.relicRuntime.stasisStoredDamage,
+        riposteReady: (this.player.riposteTimer ?? 0) > 0,
+        tempoStacks: this.relicRuntime.tempoStacks,
+        aegisActive: this.relicRuntime.aegisShield > 0,
+        bossCounterStance: (this.boss?.counterStanceTimer ?? 0) > 0,
+      },
       vfxBackCallback: (worldCtx) => {
         this.vfx.renderWorldBack(worldCtx);
       },
@@ -2613,12 +2951,13 @@ export class GameController {
       },
     });
 
-    // Screen-space atmospheric post-FX (Stasis dial vignette, Rewind ripple, Low HP heartbeat, Flash)
+    // D-01 Fix: Pass explicit this.dpr so post-FX Stasis dial & vignettes cover 100% of HiDPI screens
     this.vfx.renderScreenPost(
       ctx,
       this.viewportWidth,
       this.viewportHeight,
       this.mode === 'title' ? 0.14 : 0.04,
+      this.dpr,
     );
 
     ctx.restore();
@@ -2667,6 +3006,25 @@ export class GameController {
 
   private renderMinimap(): void {
     if (!this.minimapCanvas) return;
+    // D-14 Fix: Skip drawing and release backing store whenever bezel is hidden on mobile
+    const host = this.minimapCanvas.parentElement;
+    const cssW = host?.offsetWidth ?? 0;
+    const cssH = host?.offsetHeight ?? 0;
+    if (cssW <= 0 || cssH <= 0) {
+      if (this.minimapCanvas.width !== 0 || this.minimapCanvas.height !== 0) {
+        this.minimapCanvas.width = 0;
+        this.minimapCanvas.height = 0;
+      }
+      return;
+    }
+
+    const targetW = Math.round(cssW * this.dpr);
+    const targetH = Math.round(cssH * this.dpr);
+    if (this.minimapCanvas.width !== targetW || this.minimapCanvas.height !== targetH) {
+      this.minimapCanvas.width = targetW;
+      this.minimapCanvas.height = targetH;
+    }
+
     this.minimapRenderer.renderToCanvas(
       this.minimapCanvas,
       {
@@ -2684,6 +3042,7 @@ export class GameController {
         bossArena: this.currentChapter.bossArena,
       },
       'fit',
+      this.dpr,
     );
   }
 
@@ -2710,7 +3069,15 @@ export class GameController {
     }
 
     let objectiveText = this.currentChapter.objectiveText;
-    if (this.bossRushActive && this.boss) {
+    if (this.dailySunderingActive) {
+      const challenge = this.nexusState?.dailySundering;
+      objectiveText =
+        this.boss && this.boss.state !== 'defeated'
+          ? `Daily Sundering — Vanquish ${this.boss.name}`
+          : challenge?.modifierLabel
+            ? `Daily Sundering (${challenge.modifierLabel}) — Reach & defeat the Warden`
+            : `Daily Sundering — Reach & defeat the Chapter Warden`;
+    } else if (this.bossRushActive && this.boss) {
       objectiveText = this.bossRushIsFullGauntlet
         ? `Boss Rush Bout ${this.bossRushIndex + 1}/5 — Vanquish ${this.boss.name}`
         : `Chrono Duel — Vanquish ${this.boss.name}`;
@@ -2719,6 +3086,18 @@ export class GameController {
     } else if (this.puzzleSystem.getSolidGateRects().length > 0) {
       objectiveText = this.currentChapter.puzzleSummary;
     }
+
+    const activeRift = this.nexusState?.activeRift;
+    const riftTag =
+      activeRift && activeRift.chapterFocus === this.currentChapter.id
+        ? ` • Rift: ${activeRift.title}`
+        : '';
+
+    const chapterTitle = this.dailySunderingActive
+      ? `DAILY SUNDERING — ${this.currentChapter.title}`
+      : this.bossRushActive
+        ? `BOSS RUSH — ${this.currentChapter.title}`
+        : `${this.currentChapter.numberLabel} — ${this.currentChapter.title}${riftTag}`;
 
     const snapshot: HudStateSnapshot = {
       hp: this.player.hp,
@@ -2730,9 +3109,7 @@ export class GameController {
       chronoCores: this.player.chronoCores,
       equippedRelics: this.player.equippedRelics,
       chronoPath: this.saveData.chronoPath,
-      chapterTitle: this.bossRushActive
-        ? `BOSS RUSH — ${this.currentChapter.title}`
-        : `${this.currentChapter.numberLabel} — ${this.currentChapter.title}`,
+      chapterTitle,
       objectiveText,
       timerMs: this.runElapsedMs,
       comboCount: this.player.comboCount,
@@ -2797,6 +3174,7 @@ export class GameController {
       new Set([...profile.unlockedAchievements, ...this.saveData.unlockedAchievements]),
     );
 
+    // D-07 Fix: Populate real live progress keyed by both achievement ID and conditionKey
     const achievementProgress: Record<string, number> = {};
     for (const ach of ACHIEVEMENTS) {
       const prog = this.progression.getAchievementProgress(
@@ -2806,6 +3184,10 @@ export class GameController {
       );
       if (prog) {
         achievementProgress[ach.id] = prog.current;
+        achievementProgress[ach.conditionKey] = Math.max(
+          achievementProgress[ach.conditionKey] ?? 0,
+          prog.current,
+        );
       }
     }
 
@@ -2890,11 +3272,25 @@ export class GameController {
     if (this.bossRushActive) return;
     this.syncSaveDataFromLiveState();
     saveManager.saveAutosave(this.saveData);
+    const syncCode = this.resolveActiveSyncCode();
+    if (syncCode) {
+      this.ensurePlayerChronicleConnected(syncCode);
+      void chronoAgentClient.syncSaveViaAgent(
+        this.saveData,
+        `Ch ${this.currentChapter.id} autosave`,
+      );
+    }
   }
 
   private handleSaveToSlot(slotKey: SaveSlotKey): SaveSlotData | null {
     const snapshot = this.syncSaveDataFromLiveState();
-    return saveManager.saveSlot(snapshot, slotKey);
+    const saved = saveManager.saveSlot(snapshot, slotKey);
+    const syncCode = this.resolveActiveSyncCode();
+    if (syncCode) {
+      this.ensurePlayerChronicleConnected(syncCode);
+      void chronoAgentClient.syncSaveViaAgent(saved, `Saved to ${slotKey}`);
+    }
+    return saved;
   }
 
   private handleShortcutKeyDown(e: KeyboardEvent): void {
@@ -2915,13 +3311,35 @@ export class GameController {
       return;
     }
 
-    // [Escape] opens Pause when playing with no overlay open
+    // [Escape] or [P] opens Pause when playing with no overlay open
     // (UIManager already handles Escape to dismiss open modals / unpause)
-    if (e.code === 'Escape' && inRun && overlay === 'none') {
+    if ((e.code === 'Escape' || e.code === 'KeyP') && inRun && overlay === 'none') {
       e.preventDefault();
       this.clearAllActiveInputs();
       this.mode = 'paused';
       this.ui.openPause();
+      return;
+    }
+
+    // [P] also unpauses when Pause modal is open
+    if (e.code === 'KeyP' && overlay === 'pause') {
+      e.preventDefault();
+      this.ui.closeAllModals();
+      this.audio.playSfx('ui_close', 0.55);
+      this.resumeGameplay();
+      return;
+    }
+
+    // [N] toggles Chrono-Nexus Live Hub modal (available from Title, HUD, or Pause)
+    if (e.code === 'KeyN') {
+      e.preventDefault();
+      if (overlay === 'nexus') {
+        this.ui.closeAllModals();
+        this.audio.playSfx('ui_close', 0.55);
+        this.resumeGameplay();
+      } else if (overlay === 'none' || overlay === 'title' || overlay === 'pause') {
+        this.openChronoNexusModal();
+      }
       return;
     }
 
@@ -2968,8 +3386,408 @@ export class GameController {
   }
 
   // =========================================================================
+  // CLOUDFLARE AGENTS SDK v2.0 (ChronoNexusAgent & PlayerChronicleAgent)
+  // =========================================================================
+
+  private initializeChronoAgents(): void {
+    this.agentUnsubscribers.push(
+      chronoAgentClient.onNexusState((state) => {
+        this.nexusState = state;
+        this.ui.updateNexusState(this.mapNexusStateToView(state), this.agentStatus);
+      }),
+    );
+
+    this.agentUnsubscribers.push(
+      chronoAgentClient.onStatusChange((status) => {
+        this.agentStatus = status;
+        this.ui.updateNexusState(
+          this.nexusState ? this.mapNexusStateToView(this.nexusState) : null,
+          status,
+        );
+      }),
+    );
+
+    this.agentUnsubscribers.push(
+      chronoAgentClient.onPlayerChronicleState((state) => {
+        this.chronicleState = state;
+        this.ui.updateChronicleState(this.buildChronicleView());
+      }),
+    );
+
+    chronoAgentClient.connectNexus();
+
+    const syncCode = this.resolveActiveSyncCode();
+    if (syncCode) {
+      this.ensurePlayerChronicleConnected(syncCode);
+    }
+  }
+
+  private resolveActiveSyncCode(): string | null {
+    if (this.saveData.syncCode && this.saveData.syncCode.trim().length === 8) {
+      return this.saveData.syncCode.trim().toUpperCase();
+    }
+    const slots = saveManager.listAllSlots();
+    for (const slot of slots) {
+      if (slot.syncCode && slot.syncCode.trim().length === 8) {
+        this.saveData.syncCode = slot.syncCode.trim().toUpperCase();
+        return this.saveData.syncCode;
+      }
+    }
+    return null;
+  }
+
+  private ensurePlayerChronicleConnected(syncCode: string): void {
+    const normalized = syncCode.trim().toUpperCase();
+    if (normalized.length !== 8) return;
+    this.saveData.syncCode = normalized;
+    chronoAgentClient.connectPlayerChronicle(normalized);
+  }
+
+  private announceAgentPresence(modeLabel: string): void {
+    void chronoAgentClient.announcePresence({
+      playerName: this.saveData.playerName || 'Kaelen',
+      chapter: this.currentChapter.id,
+      mode: modeLabel,
+      chronoPath: this.saveData.chronoPath,
+    });
+  }
+
+  private reportRunToChronoAgents(summary: RunSummary): void {
+    void chronoAgentClient.recordLiveRun({
+      playerName: summary.playerName,
+      mode: summary.mode,
+      score: summary.score,
+      timeMs: summary.timeMs,
+      grade: summary.grade,
+      ending: summary.ending,
+      chaptersCleared: summary.chaptersCleared,
+      relicsCount: summary.relicsCount,
+      chronoPath: summary.chronoPath,
+    });
+
+    const syncCode = this.resolveActiveSyncCode();
+    if (syncCode) {
+      this.ensurePlayerChronicleConnected(syncCode);
+      void chronoAgentClient.recordPersonalRun(summary);
+    }
+  }
+
+  private async refreshChapterEchoes(chapterId: ChapterId): Promise<ChronoEchoView[]> {
+    const records = await chronoAgentClient.getChapterEchoes(chapterId, 12);
+    if (this.currentChapter.id === chapterId) {
+      this.chapterEchoMarkers = records.map((r) => ({
+        id: r.id,
+        pos: { x: r.x, y: r.y },
+        playerName: r.playerName,
+        message: r.message,
+        chronoPath: r.chronoPath,
+      }));
+    }
+    return records.map((r) => ({
+      id: r.id,
+      chapter: r.chapter,
+      x: r.x,
+      y: r.y,
+      playerName: r.playerName,
+      message: r.message,
+      chronoPath: r.chronoPath,
+      createdAt: r.createdAt,
+    }));
+  }
+
+  private mapNexusStateToView(state: ChronoNexusState): ChronoNexusWorldState {
+    return {
+      version: state.version,
+      onlineCount: state.onlineCount,
+      activePlayers: state.activePlayers.map((p) => ({
+        playerName: p.playerName,
+        chapter: p.chapter,
+        chronoPath: p.chronoPath,
+      })),
+      activeRift: state.activeRift
+        ? {
+            id: state.activeRift.id,
+            name: state.activeRift.title,
+            description: state.activeRift.description,
+            modifierLabel: state.activeRift.subtitle,
+            accentColor: state.activeRift.accentColor,
+            endsAt: state.activeRift.endsAt,
+          }
+        : null,
+      dailySundering: state.dailySundering
+        ? {
+            dateKey: state.dailySundering.dateKey,
+            title: state.dailySundering.title,
+            subtitle: state.dailySundering.subtitle,
+            modifierSummary: state.dailySundering.modifierLabel,
+            description: `Recommended Path: ${state.dailySundering.recommendedPath.toUpperCase()} • Bonus +${state.dailySundering.bonusShards} Shards`,
+            chapterId: state.dailySundering.chapter,
+            seed: state.dailySundering.seed,
+          }
+        : null,
+      worldAlignment: { ...state.worldAlignment },
+      recentFeed: state.recentFeed.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        playerName: item.playerName,
+        summary: item.summary,
+        chronoPath: item.chronoPath,
+        createdAt: item.createdAt,
+      })),
+      totalLiveRuns: state.totalLiveRuns,
+      topScore: state.topScore,
+      fastestClearMs: state.fastestClearMs,
+      updatedAt: state.updatedAt,
+    };
+  }
+
+  private buildChronicleView(): PlayerChronicleView | null {
+    const syncCode = this.resolveActiveSyncCode();
+    if (!syncCode && !this.chronicleState) {
+      return null;
+    }
+    return {
+      syncCode: this.chronicleState?.syncCode ?? syncCode ?? undefined,
+      playerName: this.chronicleState?.playerName ?? this.saveData.playerName,
+      currentChapter: this.chronicleState?.currentChapter ?? this.currentChapter.id,
+      chronoPath: this.chronicleState?.chronoPath ?? this.saveData.chronoPath,
+      revisionCount: this.chronicleState?.revisionCount ?? this.chronicleRevisions.length,
+      connectedDevices: this.chronicleState?.connectedDevices ?? 1,
+      lastSyncedAt: this.chronicleState?.lastSyncedAt ?? undefined,
+      revisions: this.chronicleRevisions.map((r) => ({
+        id: r.id,
+        note: r.note,
+        chapter: r.currentChapter,
+        currentChapter: r.currentChapter,
+        emberShards: r.emberShards,
+        bestScore: r.bestScore,
+        createdAt: r.createdAt,
+      })),
+      presets: this.chroniclePresets.map((p) => ({
+        id: p.id,
+        name: p.name,
+        chronoPath: p.chronoPath,
+        equippedRelics: [...p.equippedRelics],
+        updatedAt: p.updatedAt,
+      })),
+    };
+  }
+
+  public openChronoNexusModal(): void {
+    this.clearAllActiveInputs();
+    const syncCode = this.resolveActiveSyncCode();
+    if (syncCode) {
+      this.ensurePlayerChronicleConnected(syncCode);
+    }
+
+    this.ui.openChronoNexus({
+      chapter: this.currentChapter.id,
+      chronoPath: this.saveData.chronoPath,
+      equippedRelics: this.player.equippedRelics,
+      worldState: this.nexusState ? this.mapNexusStateToView(this.nexusState) : null,
+      chronicleState: this.buildChronicleView(),
+      status: this.agentStatus,
+    });
+
+    // Hydrate revisions & build presets asynchronously if connected
+    if (syncCode) {
+      void Promise.all([
+        chronoAgentClient.listSaveRevisions(20),
+        chronoAgentClient.listBuildPresets(),
+      ]).then(([revisions, presets]) => {
+        this.chronicleRevisions = revisions;
+        this.chroniclePresets = presets;
+        this.ui.updateChronicleState(this.buildChronicleView());
+      });
+    }
+  }
+
+  private async handleRefreshDailyLeaderboard(): Promise<readonly DailyLeaderboardRow[]> {
+    const res = await chronoAgentClient.getDailyLeaderboard(undefined, 25);
+    if (!res?.ok) return [];
+    return res.entries.map((entry) => ({
+      id: entry.id,
+      rank: entry.rank,
+      playerName: entry.playerName,
+      score: entry.score,
+      timeMs: entry.timeMs,
+      grade: entry.grade,
+      chronoPath: entry.chronoPath,
+      createdAt: entry.createdAt,
+    }));
+  }
+
+  private async handleLeaveChronoEcho(message: string): Promise<ChronoEchoView | null> {
+    const trimmed = message.trim();
+    if (!trimmed) return null;
+
+    const pos = this.player.alive
+      ? { x: Math.round(this.player.pos.x), y: Math.round(this.player.pos.y) }
+      : {
+          x: Math.round(this.currentChapter.playerSpawn.x + 80),
+          y: Math.round(this.currentChapter.playerSpawn.y),
+        };
+
+    const record = await chronoAgentClient.leaveChronoEcho({
+      chapter: this.currentChapter.id,
+      x: pos.x,
+      y: pos.y,
+      playerName: this.saveData.playerName || 'Kaelen',
+      message: trimmed,
+      chronoPath: this.saveData.chronoPath,
+    });
+
+    if (record) {
+      void this.refreshChapterEchoes(this.currentChapter.id);
+      return {
+        id: record.id,
+        chapter: record.chapter,
+        x: record.x,
+        y: record.y,
+        playerName: record.playerName,
+        message: record.message,
+        chronoPath: record.chronoPath,
+        createdAt: record.createdAt,
+      };
+    }
+
+    // Graceful offline local echo marker so the player still sees their etched message
+    const localEcho: ChronoEchoView = {
+      id: `local_echo_${Date.now()}`,
+      chapter: this.currentChapter.id,
+      x: pos.x,
+      y: pos.y,
+      playerName: this.saveData.playerName || 'Kaelen',
+      message: trimmed,
+      chronoPath: this.saveData.chronoPath,
+      createdAt: new Date().toISOString(),
+    };
+    this.chapterEchoMarkers = [
+      {
+        id: localEcho.id,
+        pos,
+        playerName: localEcho.playerName,
+        message: localEcho.message,
+        chronoPath: localEcho.chronoPath,
+      },
+      ...this.chapterEchoMarkers.slice(0, 11),
+    ];
+    return localEcho;
+  }
+
+  private async handleLoadChapterEchoes(): Promise<readonly ChronoEchoView[]> {
+    return this.refreshChapterEchoes(this.currentChapter.id);
+  }
+
+  private async handleConsultOracle(
+    query: ChronoOracleQuery,
+    onChunk: (chunk: string) => void,
+  ): Promise<string | null> {
+    const response = await chronoAgentClient.streamChronoOracle(
+      {
+        question: query.question,
+        chapter: query.chapter ?? this.currentChapter.id,
+        bossId: this.boss?.bossId ?? this.currentChapter.bossId,
+        chronoPath: query.chronoPath ?? this.saveData.chronoPath,
+        equippedRelics: [...(query.equippedRelics ?? this.player.equippedRelics)],
+        playerName: this.saveData.playerName || 'Kaelen',
+        mode: this.dailySunderingActive
+          ? 'daily_sundering'
+          : this.bossRushActive
+            ? 'boss_rush'
+            : 'campaign',
+      },
+      onChunk,
+    );
+
+    if (response) {
+      return `${response.headline}\n\n${response.advice}`;
+    }
+
+    // Smart local tactical Oracle fallback when offline
+    const bossId = this.boss?.bossId ?? this.currentChapter.bossId;
+    const bossSpec = bossId ? BESTIARY_BY_ID[bossId] : null;
+    const fallbackText = bossSpec
+      ? `[Offline Brass Ledger — ${bossSpec.name}]\nWeakness: ${bossSpec.weakness}\nTactic: ${bossSpec.tacticalTip}\nTip: Hold Attack (0.45s+) to shatter guards with Crucible Cleave, or dash into enemy strikes for a Perfect Chrono Dodge.`
+      : `[Offline Brass Ledger — ${this.currentChapter.title}]\nObjective: ${this.currentChapter.puzzleSummary}\nTip: Combine Chrono Stasis [Q] kinetic stacking with Heavy Charge Cleave and Echo Rewind [E] for S-Rank clears.`;
+    onChunk(fallbackText);
+    return fallbackText;
+  }
+
+  private async handleRestoreRevision(revisionId: string | number): Promise<boolean> {
+    const res = await chronoAgentClient.restoreSaveRevision(String(revisionId));
+    if (!res?.ok || !res.save) return false;
+    this.loadAndStartSave(res.save);
+    this.ui.showToast({
+      eyebrow: 'Chronicle Restored',
+      title: `Rewound to Chapter ${res.save.currentChapter}`,
+      description: 'Your cloud save revision has been applied.',
+      iconSymbol: '⏳',
+      durationMs: 3000,
+    });
+    return true;
+  }
+
+  private async handleSaveBuildPreset(name: string): Promise<BuildPresetView | null> {
+    const syncCode = this.resolveActiveSyncCode();
+    if (!syncCode) return null;
+    this.ensurePlayerChronicleConnected(syncCode);
+    const saved = await chronoAgentClient.saveBuildPreset({
+      name: name.trim() || `${this.saveData.chronoPath.toUpperCase()} Build`,
+      chronoPath: this.saveData.chronoPath,
+      equippedRelics: [...this.saveData.equippedRelics],
+    });
+    if (!saved) return null;
+    this.chroniclePresets = await chronoAgentClient.listBuildPresets();
+    this.ui.updateChronicleState(this.buildChronicleView());
+    return {
+      id: saved.id,
+      name: saved.name,
+      chronoPath: saved.chronoPath,
+      equippedRelics: [...saved.equippedRelics],
+      updatedAt: saved.updatedAt,
+    };
+  }
+
+  private async handleLoadBuildPreset(presetId: string): Promise<boolean> {
+    const preset = this.chroniclePresets.find((p) => p.id === presetId);
+    if (!preset) return false;
+    const validOwned = preset.equippedRelics
+      .filter((id) => this.saveData.unlockedRelics.includes(id))
+      .slice(0, MAX_EQUIPPED_RELICS);
+    this.saveData.equippedRelics = [...validOwned];
+    this.recomputePlayerStats(true);
+    this.persistAutosave();
+    this.audio.playSfx('pickup_relic', 0.85, 0.04);
+    this.ui.showToast({
+      eyebrow: 'Build Preset Equipped',
+      title: preset.name,
+      description: `Equipped ${validOwned.length} Chrono Relic${validOwned.length === 1 ? '' : 's'}.`,
+      iconSymbol: '◈',
+      durationMs: 2600,
+    });
+    return true;
+  }
+
+  private async handleDeleteBuildPreset(presetId: string): Promise<boolean> {
+    const deleted = await chronoAgentClient.deleteBuildPreset(presetId);
+    if (!deleted) return false;
+    this.chroniclePresets = this.chroniclePresets.filter((p) => p.id !== presetId);
+    this.ui.updateChronicleState(this.buildChronicleView());
+    return true;
+  }
+
+  // =========================================================================
   // READ-ONLY QA / DEBUG INSPECTION HANDLE
   // =========================================================================
+
+  public getAgentStatus(): AgentConnectionStatus {
+    return this.agentStatus;
+  }
+
+  public getCurrentComboRank(): ComboRank {
+    return getComboRank(this.player.comboCount);
+  }
 
   public getDebugSnapshot(): EmberclockDebugSnapshot {
     return {
@@ -2980,6 +3798,9 @@ export class GameController {
       fps: Math.round(this.fpsSmooth),
       cameraZoom: Number(this.vfx.camera.getState().zoom.toFixed(2)),
       touchControlsVisible: this.ui.isTouchControlsVisible(),
+      comboRank: getComboRank(this.player.comboCount),
+      agentStatus: this.agentStatus,
+      dailySunderingActive: this.dailySunderingActive,
       bossRushActive: this.bossRushActive,
       bossRushIndex: this.bossRushIndex,
       player: {
@@ -3043,9 +3864,9 @@ export class GameController {
     this.checkBossTriggerZone();
   }
 
-  /** QA helper: open Forge / Codex / Timeline / BossRush modals programmatically. */
+  /** QA helper: open Forge / Codex / Timeline / BossRush / Nexus modals programmatically. */
   public debugOpenModal(
-    modal: 'timeline' | 'forge' | 'codex' | 'leaderboard' | 'boss_rush' | 'settings',
+    modal: 'timeline' | 'forge' | 'codex' | 'leaderboard' | 'boss_rush' | 'settings' | 'nexus',
   ): void {
     this.clearAllActiveInputs();
     if (modal === 'timeline') this.ui.openTimeline(this.buildTimelineSnapshot());
@@ -3054,5 +3875,6 @@ export class GameController {
     else if (modal === 'leaderboard') this.ui.openLeaderboard('campaign');
     else if (modal === 'boss_rush') this.ui.openBossRush();
     else if (modal === 'settings') this.ui.openSettings(this.settings);
+    else if (modal === 'nexus') this.openChronoNexusModal();
   }
 }

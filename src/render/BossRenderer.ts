@@ -8,8 +8,87 @@
  * - solis (Sovereign of Zero Hour)
  */
 
-import type { BossId, BossState } from '../types/game';
+import { ECLIPSE_ENGINE_PORTRAIT_DATA_URI } from '../assets/manifest';
+import type { BossId, BossState, Vec2 } from '../types/game';
 import { drawGearShape } from './TileTextures';
+
+export { ECLIPSE_ENGINE_PORTRAIT_DATA_URI };
+/** Alias matching render barrel naming; backed by single source of truth in src/assets/manifest.ts. */
+export const ECLIPSE_ENGINE_PORTRAIT_DATA_URL = ECLIPSE_ENGINE_PORTRAIT_DATA_URI;
+
+export interface BossMirrorCloneVisual {
+  pos: Vec2;
+  facing: Vec2;
+  radius?: number;
+  alpha?: number;
+}
+
+export interface BossRenderOptions {
+  highContrastTelegraphs?: boolean;
+  storedStasisDamage?: number;
+  counterStanceActive?: boolean;
+  zeroHourPulse?: number;
+  mirrorClones?: readonly BossMirrorCloneVisual[];
+}
+
+/**
+ * Draws a bespoke procedural circular medallion emblem for The Eclipse Engine
+ * (reusable in Canvas HUD, Codex previews, or world overlays).
+ */
+export function drawEclipseEngineEmblem(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  timeSec = 0,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Obsidian medallion disc
+  ctx.fillStyle = '#15100D';
+  ctx.strokeStyle = '#C8A26A';
+  ctx.lineWidth = Math.max(1.5, radius * 0.08);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Outer brass escapement teeth
+  ctx.strokeStyle = '#D99B26';
+  ctx.lineWidth = Math.max(1, radius * 0.05);
+  drawGearShape(ctx, 0, 0, radius * 0.88, radius * 0.76, 12, timeSec * 0.6, 0, radius * 0.56);
+
+  // Twin Sol & Umbra orbs + crackling tether
+  const ang = timeSec * 1.1 - Math.PI * 0.25;
+  const sep = radius * 0.42;
+  const sx = Math.cos(ang) * sep;
+  const sy = Math.sin(ang) * sep;
+  const ux = -sx;
+  const uy = -sy;
+
+  ctx.strokeStyle = '#FFF4D1';
+  ctx.lineWidth = Math.max(1.5, radius * 0.08);
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(ux, uy);
+  ctx.stroke();
+
+  ctx.fillStyle = '#F2B830';
+  ctx.beginPath();
+  ctx.arc(sx, sy, radius * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#100F17';
+  ctx.strokeStyle = '#48D1BE';
+  ctx.lineWidth = Math.max(1.2, radius * 0.06);
+  ctx.beginPath();
+  ctx.arc(ux, uy, radius * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -183,45 +262,122 @@ export class BossRenderer {
 
       case 'sweep': {
         const reach = Math.max(220, boss.telegraphRadius);
-        const sweepSpan = 0.95;
-        const startAng = boss.telegraphAngle - sweepSpan * 0.5;
-        const sweepBeam = startAng + sweepSpan * progress;
+        const spokeCount =
+          boss.pattern === 'clockhand_lasers'
+            ? 6
+            : boss.pattern === 'overdrive_beam_cross'
+              ? 4
+              : boss.pattern === 'dual_core_laser'
+                ? 2
+                : 1;
 
         ctx.translate(boss.pos.x, boss.pos.y);
 
-        // Sweeping laser sector wash
+        // Origin warning halo
         ctx.fillStyle = fillBase;
         ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, reach, startAng, startAng + sweepSpan);
-        ctx.closePath();
+        ctx.arc(0, 0, Math.min(90, boss.radius + 32), 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.strokeStyle = 'rgba(242, 162, 54, 0.5)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(0, 0, reach, startAng, startAng + sweepSpan);
-        ctx.stroke();
-
-        // Active razor laser sweep line
-        ctx.strokeStyle = 'rgba(224, 79, 46, 0.65)';
-        ctx.lineWidth = 12;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(Math.cos(sweepBeam) * reach, Math.sin(sweepBeam) * reach);
-        ctx.stroke();
-
-        ctx.strokeStyle = '#FFF7D6';
-        ctx.lineWidth = 3.5;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(Math.cos(sweepBeam) * reach, Math.sin(sweepBeam) * reach);
-        ctx.stroke();
+        // Multi-spoke dashed guide lines matching the actual boss pattern (never a bogus active laser during windup)
+        ctx.strokeStyle = highContrast ? 'rgba(255, 224, 102, 0.92)' : 'rgba(242, 162, 54, 0.78)';
+        ctx.lineWidth = highContrast ? 3.2 : 2.2;
+        ctx.setLineDash([12, 8]);
+        for (let k = 0; k < spokeCount; k += 1) {
+          const spokeAng =
+            spokeCount === 2
+              ? boss.telegraphAngle + (k === 0 ? -0.32 : 0.32)
+              : boss.telegraphAngle + (k * Math.PI * 2) / spokeCount;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(spokeAng) * reach, Math.sin(spokeAng) * reach);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
         break;
       }
     }
 
+    ctx.restore();
+  }
+
+  /**
+   * Renders a crisp overhead boss `!` / charge-crest windup glint right before strike lands
+   * (non-redundant with LightingOverlay floor shapes).
+   */
+  public renderWindupGlint(
+    ctx: CanvasRenderingContext2D,
+    boss: BossState,
+    timeSec: number,
+    highContrast = false,
+  ): void {
+    if (boss.state !== 'windup' || boss.telegraphProgress <= 0.65) return;
+    const pulse = 0.78 + 0.22 * Math.sin(timeSec * 36);
+    const gx = boss.pos.x;
+    const gy = boss.pos.y - boss.radius - 26;
+
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = '#FFF4C8';
+    ctx.strokeStyle = highContrast ? '#FF3B20' : '#E04F2E';
+    ctx.lineWidth = highContrast ? 3 : 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -11);
+    ctx.lineTo(9, 0);
+    ctx.lineTo(0, 11);
+    ctx.lineTo(-9, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1A110C';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('!', 0, 0.5);
+    ctx.restore();
+  }
+
+  public renderSolisMirrorClone(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    facingAngle: number,
+    radius = 22,
+    alpha = 0.68,
+    timeSec = 0,
+  ): void {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = clamp(alpha * (0.85 + 0.15 * Math.sin(timeSec * 12)), 0.1, 1);
+
+    // Fractured sundial halo
+    ctx.strokeStyle = '#F7D26A';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius + 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.rotate(facingAngle);
+    ctx.fillStyle = 'rgba(242, 184, 48, 0.52)';
+    ctx.strokeStyle = '#FFF4C8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(radius + 6, 0);
+    ctx.lineTo(-radius * 0.6, -radius * 0.85);
+    ctx.lineTo(-radius * 0.25, 0);
+    ctx.lineTo(-radius * 0.6, radius * 0.85);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFDF0';
+    ctx.beginPath();
+    ctx.arc(0, 0, 5, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -233,6 +389,7 @@ export class BossRenderer {
     ctx: CanvasRenderingContext2D,
     boss: BossState,
     timeSec: number,
+    options?: BossRenderOptions,
   ): void {
     if (boss.state === 'defeated') {
       return;
@@ -280,6 +437,23 @@ export class BossRenderer {
       ctx.translate(Math.sin(timeSec * 42) * 3.5, Math.cos(timeSec * 36) * 1.5);
     }
 
+    // Optional Solis Phase 2 Mirror Clones visual overlay
+    if (id === 'solis' && options?.mirrorClones && options.mirrorClones.length > 0) {
+      for (let i = 0; i < options.mirrorClones.length; i += 1) {
+        const c = options.mirrorClones[i];
+        const fAng = Math.atan2(c.facing.y, c.facing.x);
+        this.renderSolisMirrorClone(
+          ctx,
+          c.pos.x,
+          c.pos.y,
+          fAng,
+          c.radius ?? 22,
+          c.alpha ?? 0.68,
+          timeSec,
+        );
+      }
+    }
+
     switch (id) {
       case 'vulkan':
         this.drawVulkan(ctx, boss, aim, timeSec, flash);
@@ -288,13 +462,13 @@ export class BossRenderer {
         this.drawMaren(ctx, boss, aim, timeSec, flash);
         break;
       case 'vex':
-        this.drawVex(ctx, boss, aim, timeSec, flash);
+        this.drawVex(ctx, boss, aim, timeSec, flash, options);
         break;
       case 'eclipse_engine':
         this.drawEclipseEngine(ctx, boss, aim, timeSec, flash);
         break;
       case 'solis':
-        this.drawSolis(ctx, boss, aim, timeSec, flash);
+        this.drawSolis(ctx, boss, aim, timeSec, flash, options);
         break;
     }
 
@@ -316,14 +490,16 @@ export class BossRenderer {
       ctx.restore();
     }
 
-    // 5. Chrono Stasis amber crystal framing if slowed by player Stasis
+    // 5. Chrono Stasis amber crystal framing + progressive fracture cracks + "STORED: N" counter
     if (boss.stasisFactor < 0.7) {
       const r = radius + 11;
+      const storedDamage = options?.storedStasisDamage ?? 0;
+      const chargeRatio = storedDamage > 0 ? clamp(storedDamage / 180, 0.15, 1) : 0;
       ctx.save();
       ctx.translate(pos.x, pos.y);
-      ctx.strokeStyle = 'rgba(247, 210, 106, 0.82)';
-      ctx.fillStyle = 'rgba(242, 184, 48, 0.16)';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = chargeRatio > 0.6 ? 'rgba(255, 248, 212, 0.94)' : 'rgba(247, 210, 106, 0.85)';
+      ctx.fillStyle = `rgba(242, 184, 48, ${(0.16 + chargeRatio * 0.18).toFixed(2)})`;
+      ctx.lineWidth = 2.5 + chargeRatio * 1.2;
       ctx.beginPath();
       for (let i = 0; i < 6; i += 1) {
         const ang = (i / 6) * Math.PI * 2 - Math.PI / 2;
@@ -335,8 +511,42 @@ export class BossRenderer {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+
+      // Kinetic fracture cracks
+      const cracks =
+        storedDamage >= 160 ? 6 : storedDamage >= 90 ? 4 : storedDamage >= 30 ? 2 : 0;
+      if (cracks > 0) {
+        ctx.strokeStyle = storedDamage >= 90 ? '#FFF9DC' : '#FFD464';
+        ctx.lineWidth = 1.8;
+        for (let c = 0; c < cracks; c += 1) {
+          const a = (c / 6) * Math.PI * 2 + 0.25;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a + 0.14) * r * 0.5, Math.sin(a + 0.14) * r * 0.5);
+          ctx.lineTo(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95);
+          ctx.stroke();
+        }
+      }
+
+      if (storedDamage >= 1) {
+        const label = `STORED: ${Math.round(storedDamage)}`;
+        const by = r + 16;
+        ctx.fillStyle = 'rgba(18, 12, 9, 0.88)';
+        ctx.strokeStyle = '#F2C04B';
+        ctx.lineWidth = 1.3;
+        ctx.fillRect(-42, by - 9, 84, 18);
+        ctx.strokeRect(-42, by - 9, 84, 18);
+        ctx.fillStyle = '#FFF4C8';
+        ctx.font = 'bold 11px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, by);
+      }
       ctx.restore();
     }
+
+    // 6. Crisp overhead windup `!` glint
+    this.renderWindupGlint(ctx, boss, timeSec, options?.highContrastTelegraphs ?? false);
 
     ctx.restore();
   }
@@ -587,9 +797,16 @@ export class BossRenderer {
     aim: number,
     timeSec: number,
     flash: boolean,
+    options?: BossRenderOptions,
   ): void {
     const r = boss.radius;
     const p2 = boss.phase >= 2 || boss.enraged;
+    const counterActive = Boolean(
+      options?.counterStanceActive ||
+        (boss.counterStanceTimer ?? 0) > 0 ||
+        boss.pattern === 'counter_stance' ||
+        boss.pattern === 'crimson_counter',
+    );
     const bladeFlare =
       boss.state === 'attack'
         ? -0.65
@@ -599,6 +816,37 @@ export class BossRenderer {
 
     ctx.save();
     ctx.rotate(aim);
+
+    // Crimson Counter-Stance serrated octagonal ward aura
+    if (counterActive && !flash) {
+      const pulse = 0.75 + 0.25 * Math.sin(timeSec * 22);
+      ctx.save();
+      ctx.rotate(timeSec * 1.4);
+      ctx.strokeStyle = `rgba(255, 59, 48, ${pulse.toFixed(2)})`;
+      ctx.fillStyle = 'rgba(255, 59, 48, 0.14)';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i / 8) * Math.PI * 2;
+        const rad = i % 2 === 0 ? r * 1.42 : r * 1.18;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Crossing crimson-gold parry wards in front of Vex
+      ctx.strokeStyle = '#F2C04B';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.9, -r * 0.7);
+      ctx.lineTo(r * 1.35, r * 0.7);
+      ctx.moveTo(r * 0.9, r * 0.7);
+      ctx.lineTo(r * 1.35, -r * 0.7);
+      ctx.stroke();
+    }
 
     // Orbiting notched pendulum crest behind Vex
     ctx.save();
@@ -627,7 +875,7 @@ export class BossRenderer {
       ctx.translate(r * 0.15, side * (r * 0.72));
       ctx.rotate(side * (0.28 + bladeFlare));
 
-      ctx.fillStyle = flash ? '#FFFFFF' : p2 ? '#FFE394' : '#E3B04B';
+      ctx.fillStyle = flash ? '#FFFFFF' : counterActive ? '#FF6B4A' : p2 ? '#FFE394' : '#E3B04B';
       ctx.strokeStyle = flash ? '#FFFFFF' : '#634314';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -642,7 +890,7 @@ export class BossRenderer {
 
     // Split dark obsidian knight mantle
     ctx.fillStyle = flash ? '#FFFFFF' : '#19171A';
-    ctx.strokeStyle = flash ? '#FFFFFF' : '#C89236';
+    ctx.strokeStyle = flash ? '#FFFFFF' : counterActive ? '#FF3B30' : '#C89236';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(-4, -r * 0.55);
@@ -672,7 +920,7 @@ export class BossRenderer {
     if (!flash) {
       // Angular crowned obsidian helm & vermilion-gold visor
       ctx.fillStyle = '#141216';
-      ctx.strokeStyle = '#F2C04B';
+      ctx.strokeStyle = counterActive ? '#FF3B30' : '#F2C04B';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(r * 0.52, 0);
@@ -683,7 +931,7 @@ export class BossRenderer {
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = p2 ? '#FF6B38' : '#F7D26A';
+      ctx.fillStyle = counterActive ? '#FF3B30' : p2 ? '#FF6B38' : '#F7D26A';
       ctx.fillRect(r * 0.18, -5.5, 5, 11);
     }
 
@@ -731,24 +979,75 @@ export class BossRenderer {
     ctx.restore();
 
     // Crackling golden-vermilion energy tether linking the Dual Chrono-Cores
+    const overclock = Boolean(boss.overclockTetherActive || boss.pattern === 'overclock_tether');
     ctx.save();
-    ctx.strokeStyle = flash ? '#FFFFFF' : '#E04F2E';
-    ctx.lineWidth = p2 ? 8 : 5.5;
+    ctx.strokeStyle = flash ? '#FFFFFF' : overclock ? '#FF7838' : '#E04F2E';
+    ctx.lineWidth = overclock ? 10 : p2 ? 8 : 5.5;
     ctx.beginPath();
     ctx.moveTo(sx, sy);
     ctx.lineTo(dx, dy);
     ctx.stroke();
 
-    ctx.strokeStyle = '#FFF4C4';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    const midAmp = Math.sin(timeSec * 22) * 7;
     const perpX = -Math.sin(orbitAng);
     const perpY = Math.cos(orbitAng);
-    ctx.quadraticCurveTo(perpX * midAmp, perpY * midAmp, dx, dy);
-    ctx.stroke();
+    if (p2 || overclock) {
+      // Triple-pass jagged lightning tether polyline + pulsing midpoint node
+      ctx.strokeStyle = '#FFF4C4';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      for (let s = 1; s <= 5; s += 1) {
+        const t = s / 6;
+        const bx = sx + (dx - sx) * t;
+        const by = sy + (dy - sy) * t;
+        const jitter = Math.sin(timeSec * 36 + s * 2.7) * (overclock ? 11 : 7);
+        ctx.lineTo(bx + perpX * jitter, by + perpY * jitter);
+      }
+      ctx.lineTo(dx, dy);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF9E2';
+      ctx.beginPath();
+      ctx.arc(0, 0, overclock ? 9 : 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#FFF4C4';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      const midAmp = Math.sin(timeSec * 22) * 7;
+      ctx.quadraticCurveTo(perpX * midAmp, perpY * midAmp, dx, dy);
+      ctx.stroke();
+    }
     ctx.restore();
+
+    // Sol/Umbra Stasis vulnerability brackets when either core is exposed or frozen
+    const coreVulnerable = Boolean(
+      boss.weakPointExposed ||
+        boss.stasisFactor < 0.7 ||
+        boss.solCoreFrozen ||
+        boss.umbraCoreFrozen ||
+        overclock ||
+        boss.pattern === 'core_resync',
+    );
+    if (coreVulnerable && !flash) {
+      for (const [cxCore, cyCore] of [
+        [sx, sy],
+        [dx, dy],
+      ] as const) {
+        ctx.save();
+        ctx.translate(cxCore, cyCore);
+        ctx.rotate(timeSec * 2.5);
+        ctx.strokeStyle = '#FFE49C';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
 
     // Central brass pivot axle
     ctx.fillStyle = flash ? '#FFFFFF' : '#3D2A20';
@@ -833,11 +1132,39 @@ export class BossRenderer {
     aim: number,
     timeSec: number,
     flash: boolean,
+    options?: BossRenderOptions,
   ): void {
     const r = boss.radius;
     const phase = boss.phase;
     const fractureOffset = phase === 1 ? 0 : phase === 2 ? 9 : 17;
     const haloSpeed = phase === 1 ? 0.45 : phase === 2 ? 0.95 : 1.7;
+
+    // Phase 3 Zero Hour Time-Stop Shockwave expanding gilded double-ring aura
+    const zeroHourActive = Boolean(
+      boss.pattern === 'zero_hour_shockwave' ||
+        boss.pattern === 'zero_hour_timestop' ||
+        (boss.zeroHourPulseTimer ?? 0) > 0 ||
+        (options?.zeroHourPulse ?? 0) > 0,
+    );
+    if (zeroHourActive && !flash) {
+      const wave = (timeSec * 2.2) % 1;
+      const outerR = r * 1.6 + wave * 240;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 224, 128, ${(0.88 * (1 - wave * 0.5)).toFixed(2)})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(72, 209, 190, 0.72)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 95, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
 
     // 1. 12-Spoked Fractured Golden Sundial Halo
     ctx.save();

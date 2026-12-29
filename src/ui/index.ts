@@ -37,6 +37,21 @@ export {
   type LeaderboardModalCallbacks,
 } from './LeaderboardModal';
 export {
+  ChronoNexusModal,
+  type BuildPresetView,
+  type ChronoEchoView,
+  type ChronoFeedItemView,
+  type ChronoNexusModalCallbacks,
+  type ChronoNexusWorldState,
+  type ChronoOracleQuery,
+  type ChronoRiftEventView,
+  type DailyLeaderboardRow,
+  type DailySunderingView,
+  type NexusConnectionStatus,
+  type PlayerChronicleView,
+  type SaveRevisionView,
+} from './ChronoNexusModal';
+export {
   BossRushModal,
   ChapterIntroBanner,
   GameOverModal,

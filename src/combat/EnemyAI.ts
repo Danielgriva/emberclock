@@ -16,7 +16,7 @@ import type {
   Vec2,
 } from '../types';
 import { VFX_PALETTE, type VFXManager } from '../vfx';
-import { applyPlayerDamage } from './PlayerCombat';
+import { applyPlayerDamage, type ChronoDodgeInfo } from './PlayerCombat';
 import { createProjectile } from './ProjectileSystem';
 import {
   angleDelta,
@@ -43,6 +43,7 @@ export interface EnemyAIContext {
   globalEnemyTimeScale?: number;
   vfx?: VFXManager;
   audio?: IAudioEngine;
+  onChronoDodge?: (info: ChronoDodgeInfo) => void;
 }
 
 export interface EnemyAIUpdateResult {
@@ -444,6 +445,7 @@ export function updateEnemiesAI(dt: number, ctx: EnemyAIContext): EnemyAIUpdateR
             vfx,
             audio,
             knockback: 140,
+            onChronoDodge: ctx.onChronoDodge,
           },
         );
         result.playerDamageTaken += contactRes.damageTaken;

@@ -7,8 +7,17 @@
 
 import type { IAudioEngine } from '../audio';
 import { BESTIARY_BY_ID, getUpgradeCumulativeBonus } from '../data';
+import {
+  CHRONO_PATH_BOONS,
+  computeEffectiveStats,
+  getCachedEffectiveStats,
+  type ChronoSystem,
+  type EffectivePlayerStats,
+} from '../engine';
 import type {
   BossState,
+  ChronoPath,
+  ComboRank,
   EchoClone,
   EnemyState,
   PlayerState,
@@ -33,6 +42,7 @@ import {
   onPlayerIncomingDamage,
   onPlayerPerfectParry,
   onStasisShatterOrKill,
+  recordTargetStasisDamage,
   resolveEntityObstacles,
   syncPlayerRelicCaps,
   type ObstacleRect,
@@ -43,6 +53,58 @@ import {
 // TYPES & CONSTANTS
 // ============================================================================
 
+export interface ChronoDodgeInfo {
+  pos: Vec2;
+  chronoRestored: number;
+  dashCooldownRefunded: number;
+}
+
+export interface HeavyCleaveInfo {
+  pos: Vec2;
+  angle: number;
+  range: number;
+  damage: number;
+  stasisShattered: number;
+  shieldsShattered: number;
+}
+
+export interface ComboRankInfo {
+  rank: ComboRank;
+  label: string;
+  minCombo: number;
+  chronoRegenBonus: number;
+  shardBonus: number;
+  trailScale: number;
+  color: string;
+}
+
+const COMBO_RANK_TABLE: readonly ComboRankInfo[] = [
+  { rank: 'SSS', label: 'ZERO HOUR', minCombo: 30, chronoRegenBonus: 0.5, shardBonus: 0.5, trailScale: 1.45, color: '#FFF2B2' },
+  { rank: 'S', label: 'SOVEREIGN', minCombo: 18, chronoRegenBonus: 0.4, shardBonus: 0.35, trailScale: 1.32, color: '#F2C04B' },
+  { rank: 'A', label: 'ASTRA', minCombo: 10, chronoRegenBonus: 0.28, shardBonus: 0.25, trailScale: 1.22, color: '#F28034' },
+  { rank: 'B', label: 'BRASSWORK', minCombo: 5, chronoRegenBonus: 0.18, shardBonus: 0.15, trailScale: 1.14, color: '#48D1BE' },
+  { rank: 'C', label: 'CADENCE', minCombo: 2, chronoRegenBonus: 0.1, shardBonus: 0.1, trailScale: 1.06, color: '#C8A26A' },
+  { rank: 'D', label: 'DORMANT', minCombo: 0, chronoRegenBonus: 0, shardBonus: 0, trailScale: 1.0, color: '#8C7A65' },
+];
+
+export function getComboRank(comboCount: number): ComboRank {
+  if (comboCount >= 30) return 'SSS';
+  if (comboCount >= 18) return 'S';
+  if (comboCount >= 10) return 'A';
+  if (comboCount >= 5) return 'B';
+  if (comboCount >= 2) return 'C';
+  return 'D';
+}
+
+export function getComboRankInfo(comboCount: number): ComboRankInfo {
+  for (let i = 0; i < COMBO_RANK_TABLE.length; i++) {
+    if (comboCount >= COMBO_RANK_TABLE[i].minCombo) {
+      return COMBO_RANK_TABLE[i];
+    }
+  }
+  return COMBO_RANK_TABLE[COMBO_RANK_TABLE.length - 1];
+}
+
 export interface PlayerCombatInput {
   moveDir: Vec2;
   aimDir: Vec2;
@@ -52,6 +114,8 @@ export interface PlayerCombatInput {
   stasisPressed: boolean;
   rewindPressed: boolean;
   overdrivePressed?: boolean;
+  attackHeld?: boolean;
+  heavyReleaseDurationSec?: number;
 }
 
 export interface PlayerCombatContext {
@@ -64,17 +128,26 @@ export interface PlayerCombatContext {
   obstacles: readonly ObstacleRect[];
   worldBounds?: Rect;
   relicRuntime: RelicRuntimeState;
+  effectiveStats?: EffectivePlayerStats;
+  chronoPath?: ChronoPath;
+  chronoSystem?: ChronoSystem;
   vfx?: VFXManager;
   audio?: IAudioEngine;
   /** Optional hook so ChronoSystem can spawn its own StasisField when Q is pressed. */
   onRequestStasis?: (pos: Vec2, radius: number, duration: number) => StasisField | null;
   /** Optional hook so ChronoSystem can perform its full Ring-Buffer Echo Rewind when E is pressed. */
   onRequestEchoRewind?: () => EchoClone | null;
+  /** Optional callback fired when a Heavy Charge Crucible Cleave unleashes. */
+  onHeavyCleave?: (info: HeavyCleaveInfo) => void;
+  /** Optional callback fired when a Perfect Chrono Dodge triggers during dash overlap. */
+  onChronoDodge?: (info: ChronoDodgeInfo) => void;
 }
 
 export interface PlayerCombatStepResult {
   attacked: boolean;
   comboStepTriggered: 0 | 1 | 2 | 3;
+  heavyCleaveTriggered: boolean;
+  riposteTriggered: boolean;
   dashed: boolean;
   dashCancelled: boolean;
   parryStarted: boolean;
@@ -99,6 +172,7 @@ export interface MeleeParryCheckResult {
 export interface PlayerDamageResult {
   applied: boolean;
   parried: boolean;
+  chronoDodged: boolean;
   damageTaken: number;
   aegisAbsorbed: number;
   bleedDeferred: number;
@@ -154,26 +228,37 @@ const COMBO_SPECS: Readonly<Record<1 | 2 | 3, ComboStepSpec>> = {
   },
 };
 
-const BASE_MOVE_SPEED = 248;
+const BASE_MOVE_SPEED = 245;
 const BASE_BLADE_DAMAGE = 22;
 const DASH_SPEED = 735;
 const DASH_DURATION = 0.16;
 const DASH_IFRAMES = 0.22;
-const BASE_DASH_COOLDOWN = 0.85;
+const BASE_DASH_COOLDOWN = 1.15;
 const PARRY_COOLDOWN = 0.7;
-const STASIS_COST = 25;
-const STASIS_COOLDOWN = 5.5;
-const BASE_STASIS_RADIUS = 138;
-const BASE_STASIS_DURATION = 3.2;
+const RIPOSTE_WINDOW_SEC = 1.1;
+const STASIS_COST = 30;
+const STASIS_COOLDOWN = 7.5;
+const BASE_STASIS_RADIUS = 125;
+const BASE_STASIS_DURATION = 3.8;
 const STASIS_SHATTER_MULT = 1.35;
 const STASIS_SHATTER_AOE = 128;
-const ECHO_COST = 30;
+const ECHO_COST = 25;
 const ECHO_COOLDOWN = 6.5;
 const BASE_ECHO_DURATION = 3.2;
 const OVERDRIVE_COST = 60;
 const OVERDRIVE_DURATION = 5.5;
-const BASE_CHRONO_REGEN_PER_SEC = 7.5;
+const BASE_CHRONO_REGEN_PER_SEC = 10;
 const COMBO_CHAIN_WINDOW = 0.65;
+
+export const HEAVY_CHARGE_THRESHOLD_SEC = 0.45;
+const HEAVY_CHARGE_MAX_SEC = 0.85;
+const HEAVY_CLEAVE_DAMAGE_MULT = 2.2;
+const HEAVY_CLEAVE_RANGE = 150;
+const HEAVY_CLEAVE_ARC = (210 * Math.PI) / 180;
+const HEAVY_CLEAVE_ACTIVE_DURATION = 0.24;
+const HEAVY_CLEAVE_RECOVERY_DURATION = 0.24;
+const HEAVY_CLEAVE_LUNGE = 360;
+const HEAVY_CLEAVE_KNOCKBACK = 340;
 
 let fieldSeq = 1;
 let echoSeq = 1;
@@ -186,6 +271,7 @@ export function createPlayerState(
   spawnPos: Vec2,
   upgrades?: Partial<UpgradeLevels>,
   equippedRelics: readonly string[] = [],
+  chronoPath?: ChronoPath,
 ): PlayerState {
   const upg: UpgradeLevels = {
     blade: upgrades?.blade ?? 0,
@@ -196,11 +282,12 @@ export function createPlayerState(
   };
 
   const stats = computeRelicStats(equippedRelics);
+  const pathHpBonus = chronoPath ? CHRONO_PATH_BOONS[chronoPath].maxHpBonus : 0;
   const platingHp = getUpgradeCumulativeBonus('plating', upg.plating).primary;
   const astrolabeChrono = getUpgradeCumulativeBonus('astrolabe', upg.astrolabe).primary;
-  const maxHp = Math.round(120 + platingHp + stats.maxHpBonus);
+  const maxHp = Math.round(120 + pathHpBonus + platingHp + stats.maxHpBonus);
   const maxChrono = Math.round(100 + astrolabeChrono + stats.maxChronoBonus);
-  const maxDashCharges = 1 + stats.dashChargesBonus;
+  const maxDashCharges = 2 + stats.dashChargesBonus;
 
   return {
     pos: { x: spawnPos.x, y: spawnPos.y },
@@ -244,6 +331,9 @@ export function createPlayerState(
     perfectParries: 0,
     echoesTriggered: 0,
     stasisCaptures: 0,
+    riposteTimer: 0,
+    chronoDodgeTimer: 0,
+    comboRank: 'D',
   };
 }
 
@@ -257,6 +347,69 @@ export function createPlayerState(
  * On success: negates hit, staggers attacker, grants Chrono Energy, 0.085s hitstop + slow-mo flash,
  * and triggers Voltaic Escapement chain lightning!
  */
+/**
+ * Triggers Perfect Chrono Dodge when an attack or projectile overlaps Kaelen during
+ * the first 0.14s of a Chrono Dash (`dashTimer >= 0.02`), max once per dash.
+ */
+export function tryTriggerChronoDodge(
+  player: PlayerState,
+  vfx?: VFXManager,
+  audio?: IAudioEngine,
+  onChronoDodge?: (info: ChronoDodgeInfo) => void,
+): boolean {
+  if (!player.alive || player.dashTimer < 0.02 || (player.chronoDodgeTimer ?? 0) > 0) {
+    return false;
+  }
+
+  player.chronoDodgeTimer = 0.28;
+  const prevChrono = player.chrono;
+  player.chrono = Math.min(player.maxChrono, player.chrono + 15);
+  const chronoRestored = Math.round(player.chrono - prevChrono);
+
+  let dashCooldownRefunded = 0;
+  if (player.dashCooldown > 0) {
+    dashCooldownRefunded = player.dashCooldown * 0.5;
+    player.dashCooldown = Math.max(0, player.dashCooldown - dashCooldownRefunded);
+  } else if (player.dashCharges < player.maxDashCharges) {
+    player.dashCharges = Math.min(player.maxDashCharges, player.dashCharges + 1);
+    dashCooldownRefunded = BASE_DASH_COOLDOWN * 0.5;
+  }
+
+  const dashAngle = Math.atan2(player.dashDir.y, player.dashDir.x);
+  if (vfx) {
+    vfx.camera.triggerSlowMo(0.35, 0.22, 5.0);
+    vfx.spawnShockwave(player.pos, 95, VFX_PALETTE.oxidizedSeafoam, 0.26, 4);
+    vfx.spawnBurst({
+      pos: player.pos,
+      kind: 'afterimage',
+      count: 4,
+      color: VFX_PALETTE.verdigrisTeal,
+      secondaryColor: VFX_PALETTE.oxidizedSeafoam,
+      speedMin: 30,
+      speedMax: 110,
+      lifeMin: 0.18,
+      lifeMax: 0.34,
+      direction: dashAngle + Math.PI,
+      spread: 0.9,
+    });
+    vfx.spawnFloatingText(
+      { x: player.pos.x, y: player.pos.y - 30 },
+      'CHRONO DODGE!',
+      VFX_PALETTE.oxidizedSeafoam,
+      1.15,
+    );
+  }
+  audio?.playSfx('chrono_dodge', 0.9, 0.04);
+
+  onChronoDodge?.({
+    pos: { x: player.pos.x, y: player.pos.y },
+    chronoRestored,
+    dashCooldownRefunded,
+  });
+
+  return true;
+}
+
 export function tryParryMeleeAttack(
   player: PlayerState,
   attackerPos: Vec2,
@@ -267,6 +420,7 @@ export function tryParryMeleeAttack(
   relicRuntime: RelicRuntimeState,
   vfx?: VFXManager,
   audio?: IAudioEngine,
+  chronoSystem?: ChronoSystem,
 ): MeleeParryCheckResult {
   if (!player.alive || player.parryWindowTimer <= 0) {
     return { parried: false, killedEnemies: [], bossDefeated: false };
@@ -279,6 +433,7 @@ export function tryParryMeleeAttack(
   player.invulnTimer = Math.max(player.invulnTimer, 0.34);
   player.parryCooldown = Math.min(player.parryCooldown, 0.15);
   player.parryWindowTimer = 0; // Consumed cleanly on parry contact
+  player.riposteTimer = RIPOSTE_WINDOW_SEC; // 1.1s guaranteed 2.0x Crit Riposte window!
 
   if (attackerEnemy && attackerEnemy.state !== 'dead') {
     attackerEnemy.staggerTimer = Math.max(attackerEnemy.staggerTimer, 1.8);
@@ -310,7 +465,15 @@ export function tryParryMeleeAttack(
   audio?.playSfx('parry_perfect', 0.95, 0.04);
 
   // Voltaic Escapement chain lightning!
-  const lightning = onPlayerPerfectParry(player, relicRuntime, enemies, boss, vfx, audio);
+  const lightning = onPlayerPerfectParry(
+    player,
+    relicRuntime,
+    enemies,
+    boss,
+    vfx,
+    audio,
+    chronoSystem,
+  );
   const shardMult = getShardGainMultiplier(player);
   for (const killed of lightning.killedEnemies) {
     const spec = BESTIARY_BY_ID[killed.kind];
@@ -331,7 +494,7 @@ export function tryParryMeleeAttack(
 
 /**
  * Centralized damage handler for Kaelen. Respects i-frames, dash immunity,
- * optional melee parry interception, and all defensive relics
+ * Perfect Chrono Dodge, optional melee parry interception, and all defensive relics
  * (`verdigris_aegis`, `hourglass_heart`, `zero_hour_crown`).
  */
 export function applyPlayerDamage(
@@ -345,15 +508,18 @@ export function applyPlayerDamage(
     attackerBoss?: BossState | null;
     enemies?: EnemyState[];
     boss?: BossState | null;
+    chronoSystem?: ChronoSystem;
     vfx?: VFXManager;
     audio?: IAudioEngine;
     knockback?: number;
+    onChronoDodge?: (info: ChronoDodgeInfo) => void;
   },
 ): PlayerDamageResult {
   if (!player.alive || rawDamage <= 0) {
     return {
       applied: false,
       parried: false,
+      chronoDodged: false,
       damageTaken: 0,
       aegisAbsorbed: 0,
       bleedDeferred: 0,
@@ -374,11 +540,13 @@ export function applyPlayerDamage(
       relicRuntime,
       options.vfx,
       options.audio,
+      options.chronoSystem,
     );
     if (parryRes.parried) {
       return {
         applied: false,
         parried: true,
+        chronoDodged: false,
         damageTaken: 0,
         aegisAbsorbed: 0,
         bleedDeferred: 0,
@@ -388,11 +556,31 @@ export function applyPlayerDamage(
     }
   }
 
-  // Dash i-frames or hit invulnerability
-  if (player.invulnTimer > 0 || player.dashTimer > 0) {
+  // Dash i-frames (with Perfect Chrono Dodge detection during first 0.14s) or hit invulnerability
+  if (player.dashTimer > 0) {
+    const dodged = tryTriggerChronoDodge(
+      player,
+      options?.vfx,
+      options?.audio,
+      options?.onChronoDodge,
+    );
     return {
       applied: false,
       parried: false,
+      chronoDodged: dodged,
+      damageTaken: 0,
+      aegisAbsorbed: 0,
+      bleedDeferred: 0,
+      zeroHourTriggered: false,
+      died: false,
+    };
+  }
+
+  if (player.invulnTimer > 0) {
+    return {
+      applied: false,
+      parried: false,
+      chronoDodged: false,
       damageTaken: 0,
       aegisAbsorbed: 0,
       bleedDeferred: 0,
@@ -416,6 +604,7 @@ export function applyPlayerDamage(
     player.invulnTimer = 0.68;
     player.comboCount = 0;
     player.comboTimer = 0;
+    player.comboRank = 'D';
 
     const knockAngle = Math.atan2(player.pos.y - sourcePos.y, player.pos.x - sourcePos.x);
     const kb = options?.knockback ?? 160;
@@ -436,6 +625,7 @@ export function applyPlayerDamage(
   return {
     applied: intake.immediateDamage > 0,
     parried: false,
+    chronoDodged: false,
     damageTaken: intake.immediateDamage,
     aegisAbsorbed: intake.aegisAbsorbed,
     bleedDeferred: intake.bleedDeferred,
@@ -510,7 +700,7 @@ export function detonateStasisTarget(
     }
   }
 
-  if (boss && boss.state !== 'defeated' && boss.hp > 0) {
+  if (boss && boss.state !== 'defeated' && boss.state !== 'phase_shift' && boss.hp > 0) {
     const isPrimary = boss.id === targetId;
     const dist = Math.hypot(boss.pos.x - targetPos.x, boss.pos.y - targetPos.y);
     if (isPrimary || dist <= STASIS_SHATTER_AOE + boss.radius) {
@@ -544,6 +734,11 @@ export class PlayerCombatSystem {
   private currentSwingKnockback = 120;
   private currentSwingRange = 94;
   private currentSwingArc = (115 * Math.PI) / 180;
+  private currentSwingIsHeavyCleave = false;
+  private currentSwingIsRiposte = false;
+  private heavyCleaveStasisShattered = 0;
+  private heavyCleaveShieldsShattered = 0;
+  private heavyCleaveNotified = true;
 
   public reset(): void {
     this.swingHitIds.clear();
@@ -551,22 +746,40 @@ export class PlayerCombatSystem {
     this.attackActiveRemaining = 0;
     this.attackRecoveryRemaining = 0;
     this.dashTrailAccum = 0;
+    this.currentSwingIsHeavyCleave = false;
+    this.currentSwingIsRiposte = false;
+    this.heavyCleaveStasisShattered = 0;
+    this.heavyCleaveShieldsShattered = 0;
+    this.heavyCleaveNotified = true;
   }
 
   /**
-   * Main 60fps player combat update: movement, 3-hit combo + dash-cancel,
-   * Chrono Dash, Timed Parry, Chrono Stasis, Echo Rewind, Stasis shatter, and Echo attacks.
+   * Main 60fps player combat update: movement, 3-hit combo + Heavy Charge Cleave + dash-cancel,
+   * Chrono Dash, Timed Parry + Riposte, Chrono Stasis, Echo Rewind, Stasis shatter, and Echo attacks.
    */
   public update(
     dt: number,
     input: PlayerCombatInput,
     ctx: PlayerCombatContext,
   ): PlayerCombatStepResult {
-    const { player, enemies, projectiles, stasisFields, echoClones, obstacles, worldBounds, relicRuntime, vfx, audio } = ctx;
+    const {
+      player,
+      enemies,
+      projectiles,
+      stasisFields,
+      echoClones,
+      obstacles,
+      worldBounds,
+      relicRuntime,
+      vfx,
+      audio,
+    } = ctx;
 
     const res: PlayerCombatStepResult = {
       attacked: false,
       comboStepTriggered: 0,
+      heavyCleaveTriggered: false,
+      riposteTriggered: false,
       dashed: false,
       dashCancelled: false,
       parryStarted: false,
@@ -584,13 +797,28 @@ export class PlayerCombatSystem {
 
     if (!player.alive) return res;
 
-    const relicStats = syncPlayerRelicCaps(player, relicRuntime);
+    const authStats =
+      ctx.effectiveStats ??
+      getCachedEffectiveStats(player) ??
+      (ctx.chronoPath
+        ? computeEffectiveStats(player.upgrades, player.equippedRelics, ctx.chronoPath)
+        : undefined);
+
+    const relicStats = syncPlayerRelicCaps(player, relicRuntime, authStats);
     const bladeUpgrade = getUpgradeCumulativeBonus('blade', player.upgrades.blade);
     const astrolabeUpgrade = getUpgradeCumulativeBonus('astrolabe', player.upgrades.astrolabe);
     const echoCoreUpgrade = getUpgradeCumulativeBonus('echoCore', player.upgrades.echoCore);
 
-    // 1. Tick cooldowns & passive Chrono Energy regeneration
-    this.tickTimers(dt, player, relicStats, astrolabeUpgrade.secondary, echoCoreUpgrade.secondary);
+    // 1. Tick cooldowns, combo rank & passive Chrono Energy regeneration
+    this.tickTimers(
+      dt,
+      player,
+      relicStats,
+      astrolabeUpgrade.secondary,
+      echoCoreUpgrade.secondary,
+      authStats,
+    );
+    player.comboRank = getComboRank(player.comboCount);
 
     // Update facing toward aim vector when not locked mid-dash
     if (player.dashTimer <= 0 && (Math.abs(input.aimDir.x) > 0.01 || Math.abs(input.aimDir.y) > 0.01)) {
@@ -616,7 +844,7 @@ export class PlayerCombatSystem {
 
     // 3. Timed Parry Activation (RMB / K)
     if (input.parryPressed && player.parryCooldown <= 0 && player.dashTimer <= 0) {
-      const windowSec = getEffectiveParryWindow(player);
+      const windowSec = getEffectiveParryWindow(player, authStats);
       player.parryWindowTimer = windowSec;
       player.parryCooldown = PARRY_COOLDOWN;
       // Parry cancels attack recovery for crisp Sekiro/Hades defense!
@@ -640,6 +868,7 @@ export class PlayerCombatSystem {
         res.dashCancelled = true;
       }
 
+      player.heavyChargeTimer = 0;
       const hasMove = Math.hypot(input.moveDir.x, input.moveDir.y) > 0.1;
       const dashVec = hasMove
         ? normalizeVec(input.moveDir, player.facing)
@@ -651,9 +880,11 @@ export class PlayerCombatSystem {
       player.invulnTimer = Math.max(player.invulnTimer, DASH_IFRAMES);
       player.dashCharges -= 1;
 
-      const cdMult = Math.max(0.45, (1 - echoCoreUpgrade.secondary) * relicStats.dashCooldownMult);
+      const dashCdSec = authStats
+        ? authStats.dashCooldownSec
+        : BASE_DASH_COOLDOWN * Math.max(0.45, (1 - echoCoreUpgrade.secondary) * relicStats.dashCooldownMult);
       if (player.dashCooldown <= 0) {
-        player.dashCooldown = BASE_DASH_COOLDOWN * cdMult;
+        player.dashCooldown = dashCdSec;
       }
 
       this.dashTrailAccum = 0;
@@ -666,14 +897,19 @@ export class PlayerCombatSystem {
 
     // 5. Chrono Stasis (Q)
     if (input.stasisPressed && player.stasisCooldown <= 0 && player.chrono >= STASIS_COST) {
-      const stasisRadius = Math.round(BASE_STASIS_RADIUS * relicStats.stasisRadiusMult);
-      const stasisDuration = BASE_STASIS_DURATION + relicStats.stasisDurationBonusSec;
+      const stasisRadius = authStats
+        ? authStats.stasisRadius
+        : Math.round(BASE_STASIS_RADIUS * relicStats.stasisRadiusMult);
+      const stasisDuration = authStats
+        ? authStats.stasisDurationSec
+        : BASE_STASIS_DURATION + relicStats.stasisDurationBonusSec;
       const castPos: Vec2 = {
         x: player.pos.x + player.facing.x * 115,
         y: player.pos.y + player.facing.y * 115,
       };
 
       let field: StasisField | null = null;
+      const delegated = Boolean(ctx.onRequestStasis);
       if (ctx.onRequestStasis) {
         field = ctx.onRequestStasis(castPos, stasisRadius, stasisDuration);
       } else {
@@ -692,19 +928,21 @@ export class PlayerCombatSystem {
       }
 
       if (field) {
-        player.chrono -= STASIS_COST;
-        player.stasisCooldown = STASIS_COOLDOWN;
-        res.stasisCast = true;
+        if (!delegated) {
+          player.chrono -= STASIS_COST;
+          player.stasisCooldown = STASIS_COOLDOWN;
 
-        // Count newly captured enemies
-        let captured = 0;
-        for (const enemy of enemies) {
-          if (enemy.state === 'dead' || enemy.hp <= 0) continue;
-          if (Math.hypot(enemy.pos.x - field.pos.x, enemy.pos.y - field.pos.y) <= field.radius + enemy.radius) {
-            captured += 1;
+          // Count newly captured enemies
+          let captured = 0;
+          for (const enemy of enemies) {
+            if (enemy.state === 'dead' || enemy.hp <= 0) continue;
+            if (Math.hypot(enemy.pos.x - field.pos.x, enemy.pos.y - field.pos.y) <= field.radius + enemy.radius) {
+              captured += 1;
+            }
           }
+          player.stasisCaptures += captured;
         }
-        player.stasisCaptures += captured;
+        res.stasisCast = true;
 
         vfx?.onStasisFreeze(field.pos.x, field.pos.y, field.radius);
         audio?.playSfx('stasis_cast', 0.9, 0.05);
@@ -714,6 +952,7 @@ export class PlayerCombatSystem {
     // 6. Echo Rewind (E)
     if (input.rewindPressed && player.echoCooldown <= 0 && player.chrono >= ECHO_COST) {
       let spawnedEcho: EchoClone | null = null;
+      const delegated = Boolean(ctx.onRequestEchoRewind);
       if (ctx.onRequestEchoRewind) {
         spawnedEcho = ctx.onRequestEchoRewind();
       } else {
@@ -736,17 +975,16 @@ export class PlayerCombatSystem {
       }
 
       if (spawnedEcho) {
-        // Apply Spindle of Braided Seconds (+1.5s Echo duration) if not already applied
-        if (relicStats.echoDurationBonusSec > 0 && ctx.onRequestEchoRewind) {
-          spawnedEcho.lifetime += relicStats.echoDurationBonusSec;
-          spawnedEcho.maxLifetime += relicStats.echoDurationBonusSec;
+        if (!delegated) {
+          player.chrono -= ECHO_COST;
+          const echoCdMult = authStats
+            ? authStats.echoCooldownMult
+            : Math.max(0.55, 1 - echoCoreUpgrade.secondary);
+          player.echoCooldown = ECHO_COOLDOWN * echoCdMult;
+          player.rewindCooldown = player.echoCooldown;
+          player.invulnTimer = Math.max(player.invulnTimer, 0.45);
+          player.echoesTriggered += 1;
         }
-        player.chrono -= ECHO_COST;
-        const echoCdMult = Math.max(0.55, 1 - echoCoreUpgrade.secondary);
-        player.echoCooldown = ECHO_COOLDOWN * echoCdMult;
-        player.rewindCooldown = player.echoCooldown;
-        player.invulnTimer = Math.max(player.invulnTimer, 0.45);
-        player.echoesTriggered += 1;
         res.rewindCast = true;
 
         vfx?.onRewind(spawnedEcho.pos.x, spawnedEcho.pos.y, player.pos.x, player.pos.y);
@@ -754,13 +992,81 @@ export class PlayerCombatSystem {
       }
     }
 
-    // 7. 3-Hit Melee Sword Combo Activation (LMB / J)
+    // 7. Heavy Charge Cleave ("Crucible Cleave") & 3-Hit Melee Sword Combo Activation (LMB / J)
+    const prevHeavyCharge = player.heavyChargeTimer;
+    if (input.attackHeld && player.dashTimer <= 0) {
+      player.heavyChargeTimer = Math.min(HEAVY_CHARGE_MAX_SEC, player.heavyChargeTimer + dt);
+    } else if (!input.attackHeld) {
+      player.heavyChargeTimer = 0;
+    }
+
+    const heavyReleased =
+      player.dashTimer <= 0 &&
+      ((!input.attackHeld && prevHeavyCharge >= HEAVY_CHARGE_THRESHOLD_SEC) ||
+        (input.heavyReleaseDurationSec ?? 0) >= HEAVY_CHARGE_THRESHOLD_SEC);
+
     const canStartAttack =
       player.dashTimer <= 0 &&
       this.attackActiveRemaining <= 0 &&
       this.attackRecoveryRemaining <= 0;
 
-    if (input.attackPressed && canStartAttack) {
+    if (heavyReleased && canStartAttack) {
+      const atkSpeedMult = getRelicAttackSpeedMult(player, relicRuntime, authStats);
+      const aimAngle = Math.atan2(player.facing.y, player.facing.x);
+      const baseBlade = BASE_BLADE_DAMAGE + bladeUpgrade.primary;
+      const riposteConsumed = (player.riposteTimer ?? 0) > 0;
+      if (riposteConsumed) {
+        player.riposteTimer = 0;
+        res.riposteTriggered = true;
+      }
+
+      player.heavyChargeTimer = 0;
+      player.attackComboStep = 3;
+      player.attackArcAngle = aimAngle;
+      this.attackActiveRemaining = HEAVY_CLEAVE_ACTIVE_DURATION / atkSpeedMult;
+      this.attackRecoveryRemaining = HEAVY_CLEAVE_RECOVERY_DURATION / atkSpeedMult;
+      player.attackTimer = this.attackActiveRemaining + this.attackRecoveryRemaining;
+      player.attackCooldown = player.attackTimer;
+      this.comboChainTimer = COMBO_CHAIN_WINDOW + player.attackTimer;
+      this.swingHitIds.clear();
+
+      this.currentSwingIsHeavyCleave = true;
+      this.currentSwingIsRiposte = riposteConsumed;
+      this.heavyCleaveStasisShattered = 0;
+      this.heavyCleaveShieldsShattered = 0;
+      this.heavyCleaveNotified = false;
+      this.currentSwingDamage = baseBlade * HEAVY_CLEAVE_DAMAGE_MULT;
+      this.currentSwingKnockback = HEAVY_CLEAVE_KNOCKBACK;
+      this.currentSwingRange = HEAVY_CLEAVE_RANGE + (riposteConsumed ? 24 : 0);
+      this.currentSwingArc = HEAVY_CLEAVE_ARC;
+
+      const lunge = HEAVY_CLEAVE_LUNGE * (riposteConsumed ? 1.25 : 1.0);
+      player.vel.x = Math.cos(aimAngle) * lunge;
+      player.vel.y = Math.sin(aimAngle) * lunge;
+
+      res.attacked = true;
+      res.comboStepTriggered = 3;
+      res.heavyCleaveTriggered = true;
+
+      vfx?.onPlayerSlash(player.pos.x, player.pos.y, aimAngle, 3, this.currentSwingRange);
+      vfx?.spawnShockwave(
+        {
+          x: player.pos.x + Math.cos(aimAngle) * 48,
+          y: player.pos.y + Math.sin(aimAngle) * 48,
+        },
+        145,
+        VFX_PALETTE.emberVermilion,
+        0.32,
+        5,
+      );
+      vfx?.spawnFloatingText(
+        { x: player.pos.x, y: player.pos.y - 32 },
+        'CRUCIBLE CLEAVE!',
+        VFX_PALETTE.emberVermilion,
+        1.2,
+      );
+      audio?.playSfx('heavy_slash', 0.95, 0.04);
+    } else if (input.attackPressed && canStartAttack) {
       const nextStep: 1 | 2 | 3 =
         this.comboChainTimer > 0 && player.attackComboStep === 1
           ? 2
@@ -769,10 +1075,16 @@ export class PlayerCombatSystem {
             : 1;
 
       const spec = COMBO_SPECS[nextStep];
-      const atkSpeedMult = getRelicAttackSpeedMult(player, relicRuntime);
+      const atkSpeedMult = getRelicAttackSpeedMult(player, relicRuntime, authStats);
       const aimAngle = Math.atan2(player.facing.y, player.facing.x);
       const baseBlade = BASE_BLADE_DAMAGE + bladeUpgrade.primary;
       const finisherBonus = nextStep === 3 ? 1 + bladeUpgrade.secondary : 1;
+
+      const riposteConsumed = (player.riposteTimer ?? 0) > 0;
+      if (riposteConsumed) {
+        player.riposteTimer = 0;
+        res.riposteTriggered = true;
+      }
 
       player.attackComboStep = nextStep;
       player.attackArcAngle = aimAngle;
@@ -783,20 +1095,34 @@ export class PlayerCombatSystem {
       this.comboChainTimer = COMBO_CHAIN_WINDOW + player.attackTimer;
       this.swingHitIds.clear();
 
+      this.currentSwingIsHeavyCleave = false;
+      this.currentSwingIsRiposte = riposteConsumed;
+      this.heavyCleaveNotified = true;
       this.currentSwingDamage = baseBlade * spec.damageMult * finisherBonus;
-      this.currentSwingKnockback = spec.knockback;
-      this.currentSwingRange = spec.range;
+      this.currentSwingKnockback = spec.knockback * (riposteConsumed ? 1.25 : 1.0);
+      this.currentSwingRange = spec.range + (riposteConsumed ? 24 : 0);
       this.currentSwingArc = spec.arcSpan;
 
-      // Forward combat lunge
-      player.vel.x = Math.cos(aimAngle) * spec.lungeSpeed;
-      player.vel.y = Math.sin(aimAngle) * spec.lungeSpeed;
+      // Forward combat lunge (extended 1.45x on Parry Counter-Riposte)
+      const lungeSpeed = spec.lungeSpeed * (riposteConsumed ? 1.45 : 1.0);
+      player.vel.x = Math.cos(aimAngle) * lungeSpeed;
+      player.vel.y = Math.sin(aimAngle) * lungeSpeed;
 
       res.attacked = true;
       res.comboStepTriggered = nextStep;
 
-      vfx?.onPlayerSlash(player.pos.x, player.pos.y, aimAngle, nextStep, spec.range);
+      vfx?.onPlayerSlash(player.pos.x, player.pos.y, aimAngle, nextStep, this.currentSwingRange);
       audio?.playSfx(spec.sfx, nextStep === 3 ? 0.95 : 0.8, 0.06);
+
+      if (riposteConsumed) {
+        vfx?.spawnShockwave(player.pos, 115, VFX_PALETTE.solarGold, 0.28, 4);
+        vfx?.spawnFloatingText(
+          { x: player.pos.x, y: player.pos.y - 34 },
+          'RIPOSTE!',
+          VFX_PALETTE.solarGold,
+          1.25,
+        );
+      }
 
       // Hit 3 wide solar slam shockwave + Overdrive Pinion crescent projectile!
       if (nextStep === 3) {
@@ -811,18 +1137,47 @@ export class PlayerCombatSystem {
 
     // 8. Active Swing Hit Detection
     if (this.attackActiveRemaining > 0) {
-      this.resolveMeleeHits(ctx, res);
+      this.resolveMeleeHits(ctx, res, authStats);
+    }
+
+    // Invoke Heavy Cleave callback once per cleave after initial hit pass
+    if (this.currentSwingIsHeavyCleave && !this.heavyCleaveNotified) {
+      this.heavyCleaveNotified = true;
+      ctx.onHeavyCleave?.({
+        pos: { x: player.pos.x, y: player.pos.y },
+        angle: player.attackArcAngle,
+        range: this.currentSwingRange,
+        damage: Math.round(this.currentSwingDamage),
+        stasisShattered: this.heavyCleaveStasisShattered,
+        shieldsShattered: this.heavyCleaveShieldsShattered,
+      });
     }
 
     // 9. Movement & Physics Integration
-    this.integratePlayerMovement(dt, input, player, echoCoreUpgrade.primary, obstacles, worldBounds, vfx);
+    this.integratePlayerMovement(
+      dt,
+      input,
+      player,
+      echoCoreUpgrade.primary,
+      obstacles,
+      worldBounds,
+      vfx,
+      authStats,
+      ctx.chronoSystem,
+      stasisFields,
+    );
 
     // 10. Update Active Stasis Fields & Detonate Expired Fields (1.35x Kinetic Shatter!)
-    this.updateStasisFields(dt, ctx, res);
+    // When ChronoSystem is supplied, it is the single authoritative owner of Stasis bubbles,
+    // stasisFactor, kinetic storage, and shatter detonation.
+    if (!ctx.chronoSystem) {
+      this.updateStasisFields(dt, ctx, res);
+    }
 
     // 11. Update Active Echo Clones (Melee Pulses + Paradox Detonator Expiry Blast!)
     this.updateEchoClones(dt, ctx, res, baseBladeForEcho(player, bladeUpgrade.primary));
 
+    player.comboRank = getComboRank(player.comboCount);
     return res;
   }
 
@@ -832,8 +1187,9 @@ export class PlayerCombatSystem {
     relicStats: ReturnType<typeof computeRelicStats>,
     astrolabeRegenBonus: number,
     echoCoreCdReduction: number,
+    authStats?: EffectivePlayerStats,
   ): void {
-    // Invulnerability, hit flash, parry window
+    // Invulnerability, hit flash, parry window, riposte & chrono dodge cooldowns
     if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - dt);
     if (player.hitFlashTimer > 0) player.hitFlashTimer = Math.max(0, player.hitFlashTimer - dt);
     if (player.parryWindowTimer > 0) {
@@ -843,6 +1199,12 @@ export class PlayerCombatSystem {
     if (player.stasisCooldown > 0) player.stasisCooldown = Math.max(0, player.stasisCooldown - dt);
     if (player.echoCooldown > 0) player.echoCooldown = Math.max(0, player.echoCooldown - dt);
     if (player.rewindCooldown > 0) player.rewindCooldown = Math.max(0, player.rewindCooldown - dt);
+    if ((player.riposteTimer ?? 0) > 0) {
+      player.riposteTimer = Math.max(0, (player.riposteTimer ?? 0) - dt);
+    }
+    if ((player.chronoDodgeTimer ?? 0) > 0) {
+      player.chronoDodgeTimer = Math.max(0, (player.chronoDodgeTimer ?? 0) - dt);
+    }
 
     // Overdrive timer
     if (player.overdriveActive) {
@@ -857,6 +1219,7 @@ export class PlayerCombatSystem {
       player.comboTimer = Math.max(0, player.comboTimer - dt);
       if (player.comboTimer <= 0) {
         player.comboCount = 0;
+        player.comboRank = 'D';
       }
     }
 
@@ -882,17 +1245,21 @@ export class PlayerCombatSystem {
       player.dashCooldown -= dt;
       if (player.dashCooldown <= 0) {
         player.dashCharges += 1;
-        const cdMult = Math.max(0.45, (1 - echoCoreCdReduction) * relicStats.dashCooldownMult);
-        player.dashCooldown =
-          player.dashCharges < player.maxDashCharges ? BASE_DASH_COOLDOWN * cdMult : 0;
+        const dashCdSec = authStats
+          ? authStats.dashCooldownSec
+          : BASE_DASH_COOLDOWN * Math.max(0.45, (1 - echoCoreCdReduction) * relicStats.dashCooldownMult);
+        player.dashCooldown = player.dashCharges < player.maxDashCharges ? dashCdSec : 0;
       }
     } else {
       player.dashCooldown = 0;
     }
 
-    // Passive Chrono Energy regeneration
-    const regenRate =
-      BASE_CHRONO_REGEN_PER_SEC * (1 + astrolabeRegenBonus) * relicStats.chronoRegenMult;
+    // Passive Chrono Energy regeneration (scales with authoritative stats + Combo Rank bonus)
+    const rankInfo = getComboRankInfo(player.comboCount);
+    const baseRegen = authStats
+      ? authStats.chronoRegenPerSec
+      : BASE_CHRONO_REGEN_PER_SEC * (1 + astrolabeRegenBonus) * relicStats.chronoRegenMult;
+    const regenRate = baseRegen * (1 + rankInfo.chronoRegenBonus);
     player.chrono = Math.min(player.maxChrono, player.chrono + regenRate * dt);
   }
 
@@ -904,6 +1271,9 @@ export class PlayerCombatSystem {
     obstacles: readonly ObstacleRect[],
     worldBounds: Rect | undefined,
     vfx: VFXManager | undefined,
+    authStats: EffectivePlayerStats | undefined,
+    chronoSystem: ChronoSystem | undefined,
+    stasisFields: readonly StasisField[],
   ): void {
     if (player.dashTimer > 0) {
       player.dashTimer = Math.max(0, player.dashTimer - dt);
@@ -922,9 +1292,30 @@ export class PlayerCombatSystem {
       player.vel.x *= damp;
       player.vel.y *= damp;
     } else {
+      let bossSlowFactor = 1.0;
+      if (player.invulnTimer <= 0) {
+        if (chronoSystem) {
+          bossSlowFactor = Math.min(
+            bossSlowFactor,
+            chronoSystem.getBossStasisSlowFactor(player.pos, player.radius),
+          );
+        }
+        for (let i = 0; i < stasisFields.length; i++) {
+          const field = stasisFields[i];
+          if (field.owner !== 'boss' || field.lifetime <= 0) continue;
+          const dist = Math.hypot(player.pos.x - field.pos.x, player.pos.y - field.pos.y);
+          if (dist <= field.radius + player.radius) {
+            bossSlowFactor = Math.min(bossSlowFactor, field.slowFactor);
+          }
+        }
+      }
+
+      const baseSpeed = authStats
+        ? authStats.moveSpeed
+        : BASE_MOVE_SPEED * (1 + moveSpeedPctBonus / 100);
       const moveSpeed =
-        BASE_MOVE_SPEED *
-        (1 + moveSpeedPctBonus / 100) *
+        baseSpeed *
+        bossSlowFactor *
         (this.attackRecoveryRemaining > 0 ? 0.52 : 1.0);
       const mag = Math.hypot(input.moveDir.x, input.moveDir.y);
       if (mag > 0.05) {
@@ -947,9 +1338,15 @@ export class PlayerCombatSystem {
     resolveEntityObstacles(player.pos, player.radius, obstacles, worldBounds);
   }
 
-  private resolveMeleeHits(ctx: PlayerCombatContext, res: PlayerCombatStepResult): void {
-    const { player, enemies, boss, relicRuntime, vfx, audio } = ctx;
+  private resolveMeleeHits(
+    ctx: PlayerCombatContext,
+    res: PlayerCombatStepResult,
+    authStats?: EffectivePlayerStats,
+  ): void {
+    const { player, enemies, boss, relicRuntime, chronoSystem, vfx, audio } = ctx;
     const shardMult = getShardGainMultiplier(player);
+    const isHeavy = this.currentSwingIsHeavyCleave;
+    const isRiposte = this.currentSwingIsRiposte;
 
     // 1. Check Enemies
     for (const enemy of enemies) {
@@ -969,7 +1366,23 @@ export class PlayerCombatSystem {
         this.swingHitIds.add(enemy.id);
         res.enemiesHit += 1;
 
-        const blocked = isBlockedByFrontShield(enemy, player.pos);
+        let blocked = isBlockedByFrontShield(enemy, player.pos);
+        // Crucible Cleave shatters Shielded Sentinel shields straight through the front!
+        if (isHeavy && enemy.kind === 'shielded_sentinel' && enemy.shield > 0) {
+          blocked = false;
+          enemy.shield = 0;
+          enemy.staggerTimer = Math.max(enemy.staggerTimer, 1.5);
+          enemy.state = 'staggered';
+          this.heavyCleaveShieldsShattered += 1;
+          vfx?.spawnFloatingText(
+            { x: enemy.pos.x, y: enemy.pos.y - enemy.radius - 16 },
+            'SHIELD SHATTERED!',
+            VFX_PALETTE.solarGold,
+            1.15,
+          );
+          audio?.playSfx('parry_perfect', 0.85, 0.08);
+        }
+
         const rawDmg = blocked ? Math.max(1, this.currentSwingDamage * 0.3) : this.currentSwingDamage;
 
         // Flanking a Shielded Sentinel from behind deals guaranteed crit!
@@ -984,7 +1397,9 @@ export class PlayerCombatSystem {
           targetId: enemy.id,
           targetIsBoss: false,
           targetEnemy: enemy,
-          forceCrit: isSentinelFlank,
+          forceCrit: isRiposte || isSentinelFlank,
+          effectiveStats: authStats,
+          critDamageMultOverride: isRiposte ? 2.0 : undefined,
         });
 
         const hitAngle = Math.atan2(enemy.pos.y - player.pos.y, enemy.pos.x - player.pos.x);
@@ -1005,10 +1420,19 @@ export class PlayerCombatSystem {
           audio?.playSfx('parry_clang', 0.6, 0.12);
         }
 
-        if (enemy.stasisFactor < 0.25) {
+        const isFrozen =
+          enemy.stasisFactor < 0.25 || Boolean(chronoSystem?.isTargetFrozen(enemy.id));
+
+        if (isFrozen) {
           // Stasis Kinetic Stacking: accumulate damage instead of direct HP loss!
-          const stored = relicRuntime.stasisStoredDamage.get(enemy.id) ?? 0;
-          relicRuntime.stasisStoredDamage.set(enemy.id, stored + hitRes.damage);
+          recordTargetStasisDamage(
+            enemy.id,
+            hitRes.damage,
+            enemy.pos,
+            enemy.radius,
+            relicRuntime,
+            chronoSystem,
+          );
           enemy.hitFlashTimer = 0.1;
           vfx?.spawnBurst({
             pos: enemy.pos,
@@ -1027,6 +1451,48 @@ export class PlayerCombatSystem {
             hitRes.isCrit ? 1.15 : 0.95,
           );
           audio?.playSfx('stasis_tick', 0.78, 0.06);
+
+          // Heavy Charge Cleave manually shatters frozen Stasis targets immediately!
+          if (isHeavy) {
+            if (chronoSystem) {
+              const shatterEvents = chronoSystem.shatterTargetStasis(
+                enemy.id,
+                enemies,
+                boss,
+                player,
+                player.equippedRelics,
+                enemy.pos,
+                enemy.radius,
+              );
+              if (shatterEvents.length > 0) {
+                res.stasisShatters += 1;
+                this.heavyCleaveStasisShattered += 1;
+                vfx?.onStasisShatter(enemy.pos.x, enemy.pos.y, STASIS_SHATTER_AOE, hitRes.damage);
+                audio?.playSfx('stasis_shatter', 0.95, 0.05);
+                if (enemy.hp <= 0 && !res.enemiesKilled.includes(enemy)) {
+                  res.enemiesKilled.push(enemy);
+                }
+                if (boss && boss.hp <= 0) res.bossDefeated = true;
+              }
+            } else {
+              const det = detonateStasisTarget(
+                enemy.id,
+                enemy.pos,
+                player,
+                enemies,
+                boss,
+                relicRuntime,
+                vfx,
+                audio,
+              );
+              if (det.detonatedDamage > 0) {
+                res.stasisShatters += 1;
+                this.heavyCleaveStasisShattered += 1;
+                res.enemiesKilled.push(...det.killedEnemies);
+                if (det.bossDefeated) res.bossDefeated = true;
+              }
+            }
+          }
         } else {
           enemy.hp = Math.max(0, enemy.hp - hitRes.damage);
           enemy.hitFlashTimer = 0.14;
@@ -1036,9 +1502,17 @@ export class PlayerCombatSystem {
           enemy.vel.x += Math.cos(hitAngle) * this.currentSwingKnockback * kbScale;
           enemy.vel.y += Math.sin(hitAngle) * this.currentSwingKnockback * kbScale;
 
-          if (player.attackComboStep === 3 || enemy.kind === 'gear_hound' || enemy.kind === 'chronomancer_acolyte') {
+          if (
+            isHeavy ||
+            player.attackComboStep === 3 ||
+            enemy.kind === 'gear_hound' ||
+            enemy.kind === 'chronomancer_acolyte'
+          ) {
             if (!blocked) {
-              enemy.staggerTimer = Math.max(enemy.staggerTimer, player.attackComboStep === 3 ? 0.45 : 0.25);
+              enemy.staggerTimer = Math.max(
+                enemy.staggerTimer,
+                isHeavy ? 0.85 : player.attackComboStep === 3 ? 0.45 : 0.25,
+              );
               enemy.state = 'staggered';
             }
           }
@@ -1082,6 +1556,47 @@ export class PlayerCombatSystem {
         )
       ) {
         this.swingHitIds.add(boss.id);
+
+        // P1 #9: Boss is immune during dramatic phase_shift transition
+        if (boss.state === 'phase_shift') {
+          vfx?.spawnBurst({
+            pos: boss.pos,
+            kind: 'spark',
+            count: 8,
+            color: VFX_PALETTE.burnishedBrass,
+            speedMin: 60,
+            speedMax: 160,
+            lifeMin: 0.16,
+            lifeMax: 0.3,
+          });
+          vfx?.spawnFloatingText(
+            { x: boss.pos.x, y: boss.pos.y - boss.radius - 14 },
+            'IMMUNE',
+            VFX_PALETTE.burnishedBrass,
+            0.95,
+          );
+          audio?.playSfx('parry_clang', 0.55, 0.12);
+          return;
+        }
+
+        // Archon Vex Crimson Counter-Stance interception!
+        if (
+          boss.bossId === 'vex' &&
+          (boss.counterStanceTimer ?? 0) > 0 &&
+          !boss.counterStanceTriggered
+        ) {
+          boss.counterStanceTriggered = true;
+          vfx?.spawnShockwave(boss.pos, 115, VFX_PALETTE.moltenCrimson, 0.28, 4);
+          vfx?.spawnFloatingText(
+            { x: boss.pos.x, y: boss.pos.y - boss.radius - 16 },
+            'COUNTERED!',
+            VFX_PALETTE.moltenCrimson,
+            1.25,
+          );
+          audio?.playSfx('parry_clang', 0.95, 0.04);
+          return;
+        }
+
         res.bossHit = true;
 
         let rawDmg = this.currentSwingDamage;
@@ -1103,7 +1618,9 @@ export class PlayerCombatSystem {
           targetId: boss.id,
           targetIsBoss: true,
           targetBoss: boss,
-          forceCrit: boss.weakPointExposed,
+          forceCrit: isRiposte || boss.weakPointExposed,
+          effectiveStats: authStats,
+          critDamageMultOverride: isRiposte ? 2.0 : undefined,
         });
 
         const hitAngle = Math.atan2(boss.pos.y - player.pos.y, boss.pos.x - player.pos.x);
@@ -1113,9 +1630,18 @@ export class PlayerCombatSystem {
         if (player.comboCount > player.maxCombo) player.maxCombo = player.comboCount;
         player.chrono = Math.min(player.maxChrono, player.chrono + 7);
 
-        if (boss.stasisFactor < 0.25) {
-          const stored = relicRuntime.stasisStoredDamage.get(boss.id) ?? 0;
-          relicRuntime.stasisStoredDamage.set(boss.id, stored + hitRes.damage);
+        const bossFrozen =
+          boss.stasisFactor < 0.25 || Boolean(chronoSystem?.isTargetFrozen(boss.id));
+
+        if (bossFrozen) {
+          recordTargetStasisDamage(
+            boss.id,
+            hitRes.damage,
+            boss.pos,
+            boss.radius,
+            relicRuntime,
+            chronoSystem,
+          );
           boss.hitFlashTimer = 0.08;
           vfx?.spawnFloatingText(
             { x: boss.pos.x, y: boss.pos.y - boss.radius - 12 },
@@ -1124,6 +1650,46 @@ export class PlayerCombatSystem {
             1.05,
           );
           audio?.playSfx('stasis_tick', 0.78, 0.06);
+
+          if (isHeavy) {
+            if (chronoSystem) {
+              const shatterEvents = chronoSystem.shatterTargetStasis(
+                boss.id,
+                enemies,
+                boss,
+                player,
+                player.equippedRelics,
+                boss.pos,
+                boss.radius,
+              );
+              if (shatterEvents.length > 0) {
+                res.stasisShatters += 1;
+                this.heavyCleaveStasisShattered += 1;
+                vfx?.onStasisShatter(boss.pos.x, boss.pos.y, STASIS_SHATTER_AOE, hitRes.damage);
+                audio?.playSfx('stasis_shatter', 0.95, 0.05);
+                if (boss.hp <= 0) {
+                  boss.state = 'defeated';
+                  res.bossDefeated = true;
+                }
+              }
+            } else {
+              const det = detonateStasisTarget(
+                boss.id,
+                boss.pos,
+                player,
+                enemies,
+                boss,
+                relicRuntime,
+                vfx,
+                audio,
+              );
+              if (det.detonatedDamage > 0) {
+                res.stasisShatters += 1;
+                this.heavyCleaveStasisShattered += 1;
+                if (det.bossDefeated) res.bossDefeated = true;
+              }
+            }
+          }
         } else {
           boss.hp = Math.max(0, boss.hp - hitRes.damage);
           boss.hitFlashTimer = 0.12;
@@ -1244,7 +1810,16 @@ export class PlayerCombatSystem {
       if (!clone) continue;
 
       if (!clone.active || clone.lifetime <= 0) {
-        const det = onEchoExpired(player, relicRuntime, clone.pos, enemies, boss, vfx, audio);
+        const det = onEchoExpired(
+          player,
+          relicRuntime,
+          clone.pos,
+          enemies,
+          boss,
+          vfx,
+          audio,
+          ctx.chronoSystem,
+        );
         for (const killed of det.killedEnemies) {
           const spec = BESTIARY_BY_ID[killed.kind];
           const shards = Math.max(1, Math.round(killed.dropShards * shardMult));
@@ -1293,9 +1868,15 @@ export class PlayerCombatSystem {
             }
 
             const dmg = blocked ? Math.max(1, Math.round(echoDmg * 0.35)) : echoDmg;
-            if (enemy.stasisFactor < 0.25) {
-              const stored = relicRuntime.stasisStoredDamage.get(enemy.id) ?? 0;
-              relicRuntime.stasisStoredDamage.set(enemy.id, stored + dmg);
+            if (enemy.stasisFactor < 0.25 || ctx.chronoSystem?.isTargetFrozen(enemy.id)) {
+              recordTargetStasisDamage(
+                enemy.id,
+                dmg,
+                enemy.pos,
+                enemy.radius,
+                relicRuntime,
+                ctx.chronoSystem,
+              );
             } else {
               enemy.hp = Math.max(0, enemy.hp - dmg);
               enemy.hitFlashTimer = 0.12;
@@ -1321,13 +1902,19 @@ export class PlayerCombatSystem {
           }
         }
 
-        if (boss && boss.state !== 'defeated' && boss.hp > 0) {
+        if (boss && boss.state !== 'defeated' && boss.state !== 'phase_shift' && boss.hp > 0) {
           const dist = Math.hypot(boss.pos.x - clone.pos.x, boss.pos.y - clone.pos.y);
           if (dist <= pulseRange + boss.radius) {
             struckSomething = true;
-            if (boss.stasisFactor < 0.25) {
-              const stored = relicRuntime.stasisStoredDamage.get(boss.id) ?? 0;
-              relicRuntime.stasisStoredDamage.set(boss.id, stored + echoDmg);
+            if (boss.stasisFactor < 0.25 || ctx.chronoSystem?.isTargetFrozen(boss.id)) {
+              recordTargetStasisDamage(
+                boss.id,
+                echoDmg,
+                boss.pos,
+                boss.radius,
+                relicRuntime,
+                ctx.chronoSystem,
+              );
             } else {
               boss.hp = Math.max(0, boss.hp - echoDmg);
               boss.hitFlashTimer = 0.1;

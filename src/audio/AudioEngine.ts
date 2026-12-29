@@ -12,6 +12,7 @@
  * is unavailable while preserving full mixer state.
  */
 
+import type { ChapterId } from '../types/game';
 import { MusicSequencer, type MusicMood } from './MusicSequencer';
 import {
   playDialogueBlip as synthDialogueBlip,
@@ -37,6 +38,11 @@ export interface IAudioEngine {
   setMusicMood(mood: MusicMood, fadeSec?: number): void;
   getMood(): MusicMood;
   getMusicMood(): MusicMood;
+  setBiome(chapterId: ChapterId): void;
+  setChapter(chapterId: ChapterId): void;
+  getBiome(): ChapterId;
+  setBossPhase(phase: 1 | 2 | 3): void;
+  getBossPhase(): 1 | 2 | 3;
   setMasterVolume(volume: number): void;
   setMusicVolume(volume: number): void;
   setSfxVolume(volume: number): void;
@@ -193,6 +199,8 @@ export class AudioEngine implements IAudioEngine {
   };
 
   private currentMood: MusicMood = 'silent';
+  private currentBiome: ChapterId = 1;
+  private currentBossPhase: 1 | 2 | 3 = 1;
   private timeWarp = 0;
   private gestureBound = false;
   private visibilityBound = false;
@@ -363,6 +371,8 @@ export class AudioEngine implements IAudioEngine {
       this.convolverReverb = convolver;
 
       this.sequencer = new MusicSequencer(ctx, musicBus);
+      this.sequencer.setBiome(this.currentBiome);
+      this.sequencer.setBossPhase(this.currentBossPhase);
 
       // Sync pre-init mixer settings, timeWarp, and pending mood
       this.applyMixerGains(true);
@@ -590,6 +600,31 @@ export class AudioEngine implements IAudioEngine {
   /** Alias matching IAudioEngine contract in src/types/audio.ts. */
   public getMusicMood(): MusicMood {
     return this.currentMood;
+  }
+
+  /** Set the active chapter biome (1..5) for distinct procedural musical identity. */
+  public setBiome(chapterId: ChapterId): void {
+    this.currentBiome = chapterId;
+    this.sequencer?.setBiome(chapterId);
+  }
+
+  /** Alias for `setBiome(chapterId)`. */
+  public setChapter(chapterId: ChapterId): void {
+    this.setBiome(chapterId);
+  }
+
+  public getBiome(): ChapterId {
+    return this.currentBiome;
+  }
+
+  /** Escalate boss combat music tempo & arrangement for Phase 1, 2, or 3. */
+  public setBossPhase(phase: 1 | 2 | 3): void {
+    this.currentBossPhase = phase;
+    this.sequencer?.setBossPhase(phase);
+  }
+
+  public getBossPhase(): 1 | 2 | 3 {
+    return this.currentBossPhase;
   }
 
   /** Smoothly duck the music bus for dramatic moments (boss roars, parries, dialogue). */

@@ -36,6 +36,7 @@ export {
 
 export {
   LightingOverlay,
+  type ImpactFrameOptions,
   type LightSource,
   type StasisZoneVisual,
   type TelegraphDescriptor,

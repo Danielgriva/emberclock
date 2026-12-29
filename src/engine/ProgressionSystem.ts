@@ -26,6 +26,8 @@ export interface EffectivePlayerStats {
   maxChrono: number;
   chronoRegenPerSec: number;
   bladeDamage: number;
+  attackDamageMult: number;
+  chronoPath: ChronoPath;
   finisherDamageMult: number;
   moveSpeed: number;
   attackSpeedMult: number;
@@ -105,7 +107,7 @@ export const BASE_PLAYER_STATS = {
   critDamageMult: 1.65,
   maxDashCharges: 2,
   dashCooldownSec: 1.15,
-  parryWindowSec: 0.22,
+  parryWindowSec: 0.24,
   stasisRadius: 125,
   stasisDurationSec: 3.8,
   stasisDamageMult: 1.25,
@@ -421,7 +423,11 @@ export function computeEffectiveStats(
       if (m.critPerTempoStack) critPerTempoStack += m.critPerTempoStack;
 
       // Also honor passiveEffect bonuses that aren't duplicated in modifiers
-      if (relic.passiveEffect.stat === 'parryWindow') {
+      if (relic.passiveEffect.stat === 'damage' && !m.bladeDamageMult) {
+        bladeDamageMultTotal += relic.passiveEffect.value;
+      } else if (relic.passiveEffect.stat === 'chronoRegen' && !m.chronoRegenMult) {
+        chronoRegenPerSec *= 1 + relic.passiveEffect.value;
+      } else if (relic.passiveEffect.stat === 'parryWindow') {
         parryWindowSec += relic.passiveEffect.value;
       } else if (relic.passiveEffect.stat === 'shardGain') {
         shardGainMult += relic.passiveEffect.value;
@@ -496,6 +502,8 @@ export function computeEffectiveStats(
     maxChrono: Math.round(maxChrono),
     chronoRegenPerSec: Number(chronoRegenPerSec.toFixed(2)),
     bladeDamage,
+    attackDamageMult: Number(bladeDamageMultTotal.toFixed(3)),
+    chronoPath,
     finisherDamageMult: Number(finisherDamageMult.toFixed(3)),
     moveSpeed: Math.round(moveSpeed),
     attackSpeedMult: Number(attackSpeedMult.toFixed(3)),
@@ -540,6 +548,28 @@ export function computeEffectiveStats(
   };
 }
 
+const appliedStatsCache = new WeakMap<
+  PlayerState,
+  { stats: EffectivePlayerStats; key: string }
+>();
+
+function buildPlayerBuildKey(player: PlayerState): string {
+  const u = player.upgrades;
+  return `${u.blade}:${u.astrolabe}:${u.plating}:${u.echoCore}:${u.stasisLens}|${player.equippedRelics.join(',')}`;
+}
+
+/**
+ * Returns the most recently applied authoritative EffectivePlayerStats for `player`
+ * if the player's upgrades and equipped relics still match. Enables legacy 2-arg
+ * `syncPlayerRelicCaps(player, runtime)` callers to preserve Chrono Path boons.
+ */
+export function getCachedEffectiveStats(player: PlayerState): EffectivePlayerStats | undefined {
+  const cached = appliedStatsCache.get(player);
+  if (!cached) return undefined;
+  if (cached.key !== buildPlayerBuildKey(player)) return undefined;
+  return cached.stats;
+}
+
 /**
  * Syncs computed max pools (HP, Chrono, Dash charges) onto a live PlayerState object.
  */
@@ -562,8 +592,11 @@ export function applyEffectiveStatsToPlayer(
   player.maxChrono = stats.maxChrono;
   player.chrono = clamp(player.chrono + chronoIncrease, 0, stats.maxChrono);
 
+  const dashDelta = Math.max(0, stats.maxDashCharges - player.maxDashCharges);
   player.maxDashCharges = stats.maxDashCharges;
-  player.dashCharges = Math.min(player.dashCharges, stats.maxDashCharges);
+  player.dashCharges = clamp(player.dashCharges + dashDelta, 0, stats.maxDashCharges);
+
+  appliedStatsCache.set(player, { stats, key: buildPlayerBuildKey(player) });
 }
 
 /**

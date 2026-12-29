@@ -10,6 +10,11 @@ export default defineConfig({
         target: 'http://127.0.0.1:8787',
         changeOrigin: true,
       },
+      '/agents': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
   build: {
@@ -20,11 +25,20 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('/node_modules/')) {
+            return 'agents-client';
+          }
           if (id.includes('/src/data/')) {
             return 'game-data';
           }
           if (id.includes('/src/audio/') || id.includes('/src/vfx/')) {
             return 'audio-vfx';
+          }
+          if (id.includes('/src/ui/')) {
+            return 'game-ui';
+          }
+          if (id.includes('/src/render/')) {
+            return 'renderer';
           }
           return undefined;
         },

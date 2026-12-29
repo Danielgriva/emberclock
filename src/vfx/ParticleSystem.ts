@@ -598,6 +598,9 @@ export class ParticleSystem {
   public emitStasisShatter(x: number, y: number, radius: number): void {
     const safeRadius = Math.max(28, radius);
 
+    // Subtle amber-cracked ground scorch decal
+    this.emitScorchDecal(x, y, safeRadius * 0.48, VFX_PALETTE.stasisAmber, 5.0);
+
     // Double concentric shatter shockwaves
     this.spawn({
       kind: 'shockwave',
@@ -1069,60 +1072,132 @@ export class ParticleSystem {
       const py = by + Math.random() * bh;
 
       if (normalized.includes('aqueduct') || normalized.includes('verdigris') || normalized.includes('2')) {
-        // Chapter 2: Aqueduct mist droplets + sunlit limestone dust motes
-        const isMist = Math.random() < 0.65;
-        this.spawn({
-          kind: 'dust',
-          x: px,
-          y: py,
-          vx: randRange(12, 34),
-          vy: randRange(-14, 10),
-          size: isMist ? randRange(2.2, 5.2) : randRange(1.8, 3.5),
-          endSize: isMist ? randRange(3.5, 6.5) : 1,
-          life: randRange(1.8, 3.4),
-          color: isMist ? VFX_PALETTE.verdigrisTeal : VFX_PALETTE.parchmentIvory,
-          secondaryColor: VFX_PALETTE.oxidizedSeafoam,
-          alpha: isMist ? 0.34 : 0.42,
-          additive: true,
-        });
+        // Chapter 2: Aqueduct verdigris mist clouds + suspended frozen water droplets + limestone dust
+        const roll = Math.random();
+        if (roll < 0.28) {
+          this.spawn({
+            kind: 'verdigris_mist',
+            x: px,
+            y: py,
+            vx: randRange(10, 26),
+            vy: randRange(-6, 6),
+            size: randRange(8, 16),
+            endSize: randRange(12, 20),
+            life: randRange(2.4, 4.0),
+            color: VFX_PALETTE.verdigrisTeal,
+            secondaryColor: VFX_PALETTE.oxidizedSeafoam,
+            alpha: 0.18,
+            additive: false,
+          });
+        } else if (roll < 0.56) {
+          // Suspended frozen mid-air water droplets shimmering in time-dilated aqueduct mist
+          this.spawn({
+            kind: 'chrono_mote',
+            x: px,
+            y: py,
+            vx: randRange(-2, 2),
+            vy: randRange(-3, 3),
+            size: randRange(2.2, 3.8),
+            endSize: 1.4,
+            life: randRange(2.4, 4.2),
+            color: '#9BF5E6',
+            secondaryColor: '#FFFFFF',
+            alpha: 0.62,
+            additive: true,
+          });
+        } else {
+          this.spawn({
+            kind: 'dust',
+            x: px,
+            y: py,
+            vx: randRange(12, 34),
+            vy: randRange(-14, 10),
+            size: randRange(1.8, 4.2),
+            endSize: 1,
+            life: randRange(1.8, 3.4),
+            color: VFX_PALETTE.parchmentIvory,
+            secondaryColor: VFX_PALETTE.oxidizedSeafoam,
+            alpha: 0.4,
+            additive: true,
+          });
+        }
       } else if (normalized.includes('spire') || normalized.includes('obsidian') || normalized.includes('3')) {
-        // Chapter 3: Obsidian ash flakes + faint brass dust
-        const isAsh = Math.random() < 0.72;
-        this.spawn({
-          kind: isAsh ? 'ash' : 'dust',
-          x: px,
-          y: py,
-          vx: randRange(-18, 22),
-          vy: isAsh ? randRange(14, 36) : randRange(-12, 8),
-          size: isAsh ? randRange(2.5, 5.5) : randRange(1.8, 3.5),
-          endSize: isAsh ? 2 : 0.8,
-          life: randRange(2.0, 4.0),
-          color: isAsh ? VFX_PALETTE.volcanicAsh : VFX_PALETTE.burnishedBrass,
-          secondaryColor: VFX_PALETTE.solarGold,
-          rotation: randRange(0, TWO_PI),
-          vRot: randRange(-3, 3),
-          alpha: isAsh ? 0.55 : 0.42,
-          additive: !isAsh,
-        });
+        // Chapter 3: Obsidian ash flakes + rotating miniature brass clock-shavings
+        const roll = Math.random();
+        if (roll < 0.08) {
+          this.spawn({
+            kind: 'gear',
+            x: px,
+            y: py,
+            vx: randRange(-10, 14),
+            vy: randRange(8, 22),
+            size: randRange(3.0, 4.5),
+            endSize: 2.6,
+            life: randRange(2.2, 3.8),
+            color: VFX_PALETTE.burnishedBrass,
+            secondaryColor: VFX_PALETTE.solarGold,
+            rotation: randRange(0, TWO_PI),
+            vRot: randRange(-3.5, 3.5),
+            teeth: 6,
+            alpha: 0.28,
+            additive: false,
+          });
+        } else {
+          const isAsh = roll < 0.74;
+          this.spawn({
+            kind: isAsh ? 'ash' : 'dust',
+            x: px,
+            y: py,
+            vx: randRange(-18, 22),
+            vy: isAsh ? randRange(14, 36) : randRange(-12, 8),
+            size: isAsh ? randRange(2.5, 5.5) : randRange(1.8, 3.5),
+            endSize: isAsh ? 2 : 0.8,
+            life: randRange(2.0, 4.0),
+            color: isAsh ? VFX_PALETTE.volcanicAsh : VFX_PALETTE.burnishedBrass,
+            secondaryColor: VFX_PALETTE.solarGold,
+            rotation: randRange(0, TWO_PI),
+            vRot: randRange(-3, 3),
+            alpha: isAsh ? 0.55 : 0.42,
+            additive: !isAsh,
+          });
+        }
       } else if (normalized.includes('observatory') || normalized.includes('eclipse') || normalized.includes('4')) {
-        // Chapter 4: Sandstone motes + eclipse vermilion sparks
-        const isSpark = Math.random() < 0.35;
-        this.spawn({
-          kind: isSpark ? 'ember' : 'dust',
-          x: px,
-          y: py,
-          vx: randRange(-16, 26),
-          vy: isSpark ? randRange(-32, -12) : randRange(-10, 10),
-          size: isSpark ? randRange(2, 4) : randRange(2, 4.5),
-          endSize: 0.6,
-          life: randRange(1.5, 3.0),
-          color: isSpark ? VFX_PALETTE.emberVermilion : VFX_PALETTE.sunlitSandstone,
-          secondaryColor: VFX_PALETTE.solarGold,
-          alpha: isSpark ? 0.7 : 0.38,
-          additive: true,
-        });
+        // Chapter 4: Diagonal Eclipse Corona golden motes + sandstone dust + vermilion sparks
+        const roll = Math.random();
+        if (roll < 0.34) {
+          this.spawn({
+            kind: 'dust',
+            x: px,
+            y: py,
+            vx: randRange(18, 36),
+            vy: randRange(12, 24),
+            size: randRange(2.2, 4.4),
+            endSize: 0.8,
+            life: randRange(1.8, 3.2),
+            color: '#F5C754',
+            secondaryColor: VFX_PALETTE.parchmentIvory,
+            alpha: 0.52,
+            additive: true,
+          });
+        } else {
+          const isSpark = roll < 0.62;
+          this.spawn({
+            kind: isSpark ? 'ember' : 'dust',
+            x: px,
+            y: py,
+            vx: randRange(-16, 26),
+            vy: isSpark ? randRange(-32, -12) : randRange(-10, 10),
+            size: isSpark ? randRange(2, 4) : randRange(2, 4.5),
+            endSize: 0.6,
+            life: randRange(1.5, 3.0),
+            color: isSpark ? VFX_PALETTE.emberVermilion : VFX_PALETTE.sunlitSandstone,
+            secondaryColor: VFX_PALETTE.solarGold,
+            alpha: isSpark ? 0.7 : 0.38,
+            additive: true,
+          });
+        }
       } else if (normalized.includes('sanctum') || normalized.includes('zero') || normalized.includes('solar') || normalized.includes('5')) {
-        // Chapter 5: Golden dust motes + rare tiny floating celestial gears
+        // Chapter 5: Golden dust motes + floating celestial gears + Zero Hour crimson-gold sparks
         const roll = Math.random();
         if (roll < 0.14) {
           this.spawn({
@@ -1142,6 +1217,21 @@ export class ParticleSystem {
             alpha: 0.36,
             additive: false,
           });
+        } else if (roll < 0.28) {
+          this.spawn({
+            kind: 'ember',
+            x: px,
+            y: py,
+            vx: randRange(-14, 14),
+            vy: randRange(-38, -16),
+            size: randRange(2.0, 3.8),
+            endSize: 0.6,
+            life: randRange(1.2, 2.4),
+            color: VFX_PALETTE.moltenCrimson,
+            secondaryColor: VFX_PALETTE.solarGold,
+            alpha: 0.64,
+            additive: true,
+          });
         } else {
           this.spawn({
             kind: 'dust',
@@ -1152,16 +1242,46 @@ export class ParticleSystem {
             size: randRange(2, 4.8),
             endSize: 1,
             life: randRange(1.8, 3.4),
-            color: roll < 0.6 ? VFX_PALETTE.solarGold : VFX_PALETTE.parchmentIvory,
+            color: roll < 0.65 ? VFX_PALETTE.solarGold : VFX_PALETTE.parchmentIvory,
             secondaryColor: VFX_PALETTE.stasisAmber,
             alpha: 0.48,
             additive: true,
           });
         }
       } else {
-        // Default / Chapter 1 ("The Sunless Foundry"): rising forge embers + drifting ash
+        // Default / Chapter 1 ("The Sunless Foundry"): molten slag ember plumes + heat wisps + ash
         const roll = Math.random();
-        if (roll < 0.58) {
+        if (roll < 0.18) {
+          this.spawn({
+            kind: 'ember',
+            x: px,
+            y: py,
+            vx: randRange(-10, 16),
+            vy: randRange(-65, -30),
+            size: randRange(2.6, 5.2),
+            endSize: 0.7,
+            life: randRange(1.5, 2.9),
+            color: '#FFE28A',
+            secondaryColor: VFX_PALETTE.emberVermilion,
+            alpha: 0.85,
+            additive: true,
+          });
+        } else if (roll < 0.34) {
+          this.spawn({
+            kind: 'dust',
+            x: px,
+            y: py,
+            vx: randRange(-6, 10),
+            vy: randRange(-26, -12),
+            size: randRange(5, 10),
+            endSize: randRange(8, 14),
+            life: randRange(1.6, 2.8),
+            color: VFX_PALETTE.emberVermilion,
+            secondaryColor: VFX_PALETTE.stasisAmber,
+            alpha: 0.16,
+            additive: true,
+          });
+        } else if (roll < 0.68) {
           this.spawn({
             kind: 'ember',
             x: px,
@@ -1171,7 +1291,7 @@ export class ParticleSystem {
             size: randRange(2, 4.4),
             endSize: 0.5,
             life: randRange(1.4, 2.8),
-            color: roll < 0.35 ? VFX_PALETTE.emberVermilion : VFX_PALETTE.solarGold,
+            color: roll < 0.5 ? VFX_PALETTE.emberVermilion : VFX_PALETTE.solarGold,
             secondaryColor: VFX_PALETTE.parchmentIvory,
             alpha: 0.75,
             additive: true,
@@ -1198,13 +1318,186 @@ export class ParticleSystem {
     }
   }
 
+  public emitFootstepDust(
+    x: number,
+    y: number,
+    theme: BiomeTheme = 'foundry',
+    moveAngle = 0,
+  ): void {
+    const normalized = theme.toLowerCase();
+    const backAngle = moveAngle + Math.PI;
+    let color: string = VFX_PALETTE.volcanicAsh;
+    let accent: string = VFX_PALETTE.emberVermilion;
+    let additive = false;
+
+    if (normalized.includes('aqueduct') || normalized.includes('verdigris') || normalized.includes('2')) {
+      color = VFX_PALETTE.oxidizedSeafoam;
+      accent = VFX_PALETTE.verdigrisTeal;
+      additive = true;
+    } else if (normalized.includes('spire') || normalized.includes('obsidian') || normalized.includes('3')) {
+      color = VFX_PALETTE.volcanicAsh;
+      accent = VFX_PALETTE.burnishedBrass;
+    } else if (normalized.includes('observatory') || normalized.includes('eclipse') || normalized.includes('4')) {
+      color = VFX_PALETTE.sunlitSandstone;
+      accent = VFX_PALETTE.solarGold;
+    } else if (normalized.includes('sanctum') || normalized.includes('zero') || normalized.includes('5')) {
+      color = VFX_PALETTE.solarGold;
+      accent = VFX_PALETTE.parchmentIvory;
+      additive = true;
+    }
+
+    const count = 2 + (Math.random() < 0.5 ? 1 : 0);
+    for (let i = 0; i < count; i++) {
+      const a = backAngle + randRange(-0.55, 0.55);
+      const spd = randRange(18, 48);
+      this.spawn({
+        kind: i === 0 && normalized.includes('foundry') && Math.random() < 0.28 ? 'ember' : 'dust',
+        layer: 'back',
+        x: x + randRange(-4, 4),
+        y: y + randRange(-2, 4),
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 6,
+        drag: 5.5,
+        size: randRange(2.5, 5.2),
+        endSize: 1.0,
+        life: randRange(0.22, 0.38),
+        color,
+        secondaryColor: accent,
+        alpha: randRange(0.35, 0.52),
+        additive,
+      });
+    }
+  }
+
+  public emitScorchDecal(
+    x: number,
+    y: number,
+    radius = 32,
+    accentColor: string = VFX_PALETTE.emberVermilion,
+    life = 6.5,
+  ): void {
+    const safeR = Math.max(10, radius);
+    this.spawn({
+      kind: 'scorch',
+      layer: 'back',
+      x,
+      y,
+      size: safeR,
+      endSize: safeR * 1.06,
+      life: Math.max(0.5, life),
+      color: VFX_PALETTE.obsidianSmoke,
+      secondaryColor: accentColor,
+      rotation: randRange(0, TWO_PI),
+      alpha: 0.72,
+      additive: false,
+    });
+  }
+
+  public emitHeavyCleave(x: number, y: number, angle: number, radius = 150): void {
+    const safeR = Math.max(60, radius);
+    this.emitScorchDecal(
+      x + Math.cos(angle) * 44,
+      y + Math.sin(angle) * 44,
+      safeR * 0.34,
+      VFX_PALETTE.emberVermilion,
+      6.5,
+    );
+    this.spawn({
+      kind: 'shockwave',
+      x: x + Math.cos(angle) * 36,
+      y: y + Math.sin(angle) * 36,
+      size: 16,
+      endSize: safeR * 1.05,
+      life: 0.34,
+      color: VFX_PALETTE.emberVermilion,
+      secondaryColor: VFX_PALETTE.solarGold,
+      lineWidth: 6,
+      alpha: 1,
+      additive: true,
+    });
+    for (let i = 0; i < 22; i++) {
+      const a = angle + randRange(-1.45, 1.45);
+      const spd = randRange(160, 440);
+      this.spawn({
+        kind: i % 5 === 0 ? 'gear' : i % 2 === 0 ? 'spark' : 'ember',
+        x: x + Math.cos(a) * 18,
+        y: y + Math.sin(a) * 18,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        drag: 4.0,
+        size: i % 5 === 0 ? randRange(5, 8) : randRange(3, 7),
+        endSize: 0.8,
+        life: randRange(0.24, 0.56),
+        color: i % 3 === 0 ? VFX_PALETTE.solarGold : VFX_PALETTE.emberVermilion,
+        secondaryColor: VFX_PALETTE.parchmentIvory,
+        rotation: a,
+        vRot: randRange(-12, 12),
+        teeth: 6,
+        alpha: 0.96,
+        additive: i % 5 !== 0,
+      });
+    }
+  }
+
+  public emitChronoDodge(x: number, y: number, angle: number): void {
+    for (let i = 0; i < 3; i++) {
+      const dist = i * 16;
+      this.spawn({
+        kind: 'afterimage',
+        x: x - Math.cos(angle) * dist,
+        y: y - Math.sin(angle) * dist,
+        vx: -Math.cos(angle) * 35,
+        vy: -Math.sin(angle) * 35,
+        size: 18 - i * 2,
+        endSize: 12,
+        life: 0.24 + i * 0.05,
+        color: VFX_PALETTE.verdigrisTeal,
+        secondaryColor: VFX_PALETTE.oxidizedSeafoam,
+        alpha: 0.72 - i * 0.14,
+        additive: true,
+      });
+    }
+    this.spawn({
+      kind: 'chrono_ring',
+      x,
+      y,
+      size: 14,
+      endSize: 96,
+      life: 0.3,
+      color: VFX_PALETTE.oxidizedSeafoam,
+      secondaryColor: VFX_PALETTE.parchmentIvory,
+      lineWidth: 3.6,
+      alpha: 0.95,
+      additive: true,
+    });
+    for (let i = 0; i < 12; i++) {
+      const a = angle + Math.PI + randRange(-0.9, 0.9);
+      const spd = randRange(90, 260);
+      this.spawn({
+        kind: 'spark',
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        drag: 4.5,
+        size: randRange(2.5, 5.5),
+        endSize: 0.6,
+        life: randRange(0.18, 0.36),
+        color: VFX_PALETTE.oxidizedSeafoam,
+        secondaryColor: VFX_PALETTE.parchmentIvory,
+        alpha: 0.92,
+        additive: true,
+      });
+    }
+  }
+
   public emitDeathExplosion(
     x: number,
     y: number,
     color: string = VFX_PALETTE.emberVermilion,
     isBoss = false,
   ): void {
-    // Ground scorch decal
+    // Persistent battlefield scorch decal
     this.spawn({
       kind: 'scorch',
       layer: 'back',
@@ -1212,7 +1505,7 @@ export class ParticleSystem {
       y,
       size: isBoss ? 86 : 34,
       endSize: isBoss ? 92 : 36,
-      life: isBoss ? 7.0 : 3.5,
+      life: isBoss ? 12.0 : 6.0,
       color: VFX_PALETTE.obsidianSmoke,
       secondaryColor: color,
       rotation: randRange(0, TWO_PI),

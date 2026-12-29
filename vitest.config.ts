@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: {
     alias: {
       'cloudflare:workers': path.resolve(rootDir, 'tests/mocks/cloudflare-workers.ts'),
+      'agents/client': path.resolve(rootDir, 'tests/mocks/agents-client.ts'),
+      agents: path.resolve(rootDir, 'tests/mocks/agents.ts'),
     },
   },
   test: {

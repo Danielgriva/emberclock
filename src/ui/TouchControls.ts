@@ -593,11 +593,12 @@ export class TouchControls {
       this.slots.overdrive.btn.classList.toggle('is-active', state.overdriveActive);
     }
 
-    // Contextual Interact Pill
+    // Contextual Interact Pill (strip desktop [F] keycap prefix on mobile)
     if (state.interactPrompt !== this.lastInteractPrompt) {
       this.lastInteractPrompt = state.interactPrompt;
       if (state.interactPrompt) {
-        this.interactTextEl.textContent = `Tap: ${state.interactPrompt}`;
+        const cleanPrompt = state.interactPrompt.replace(/^\s*\[[^\]]+\]\s*/i, '').trim();
+        this.interactTextEl.textContent = `Tap: ${cleanPrompt || 'Interact'}`;
         this.interactBtn.classList.remove('is-hidden');
       } else {
         this.interactBtn.classList.add('is-hidden');

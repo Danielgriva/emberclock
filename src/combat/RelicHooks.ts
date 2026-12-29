@@ -5,6 +5,12 @@
 
 import type { IAudioEngine } from '../audio';
 import { getRelicById, getUpgradeCumulativeBonus } from '../data';
+import {
+  CHRONO_PATH_BOONS,
+  getCachedEffectiveStats,
+  type ChronoSystem,
+  type EffectivePlayerStats,
+} from '../engine';
 import type {
   BossState,
   EnemyState,
@@ -99,6 +105,8 @@ export interface RelicHitContext {
   targetEnemy?: EnemyState;
   targetBoss?: BossState;
   forceCrit?: boolean;
+  effectiveStats?: EffectivePlayerStats;
+  critDamageMultOverride?: number;
 }
 
 export interface RelicHitResolution {
@@ -149,8 +157,8 @@ export interface ParryLightningResult {
 
 const BASE_PLAYER_MAX_HP = 120;
 const BASE_PLAYER_MAX_CHRONO = 100;
-const BASE_PLAYER_DASH_CHARGES = 1;
-const BASE_ECHO_DAMAGE_RATIO = 0.5;
+const BASE_PLAYER_DASH_CHARGES = 2;
+const BASE_ECHO_DAMAGE_RATIO = 0.55;
 const TEMPO_DECAY_SECONDS = 3.2;
 const SAND_BLEED_DRAIN_PER_SEC = 7.5;
 const BURN_TICK_INTERVAL = 0.5;
@@ -200,6 +208,27 @@ export function resetRelicRuntimeState(runtime: RelicRuntimeState): void {
 
 export function hasRelic(player: PlayerState, relicId: string): boolean {
   return player.equippedRelics.includes(relicId);
+}
+
+/**
+ * Records kinetic damage on a stasis-frozen target into ChronoSystem when supplied,
+ * falling back to `runtime.stasisStoredDamage` for standalone combat callers/tests.
+ */
+export function recordTargetStasisDamage(
+  targetId: string,
+  damage: number,
+  targetPos: Vec2,
+  targetRadius: number,
+  runtime: RelicRuntimeState,
+  chronoSystem?: ChronoSystem,
+): void {
+  if (damage <= 0) return;
+  if (chronoSystem) {
+    const res = chronoSystem.recordStasisDamage(targetId, damage, targetPos, targetRadius);
+    if (res.stored) return;
+  }
+  const stored = runtime.stasisStoredDamage.get(targetId) ?? 0;
+  runtime.stasisStoredDamage.set(targetId, stored + damage);
 }
 
 /**
@@ -300,7 +329,7 @@ export function computeRelicStats(equippedRelics: readonly string[]): ComputedRe
         stats.comboShockwaveDamageMult,
         m.comboShockwaveDamageMult,
       );
-      if (relic.passiveEffect.stat === 'damage') {
+      if (!m.bladeDamageMult && relic.passiveEffect.stat === 'damage') {
         stats.bladeDamageMult += relic.passiveEffect.value;
       }
     }
@@ -379,14 +408,22 @@ export function computeRelicStats(equippedRelics: readonly string[]): ComputedRe
 export function syncPlayerRelicCaps(
   player: PlayerState,
   runtime: RelicRuntimeState,
+  effectiveStats?: EffectivePlayerStats,
 ): ComputedRelicStats {
   const stats = computeRelicStats(player.equippedRelics);
+  const auth = effectiveStats ?? getCachedEffectiveStats(player);
   const platingBonus = getUpgradeCumulativeBonus('plating', player.upgrades.plating).primary;
   const astrolabeBonus = getUpgradeCumulativeBonus('astrolabe', player.upgrades.astrolabe).primary;
 
-  const targetMaxHp = Math.round(BASE_PLAYER_MAX_HP + platingBonus + stats.maxHpBonus);
-  const targetMaxChrono = Math.round(BASE_PLAYER_MAX_CHRONO + astrolabeBonus + stats.maxChronoBonus);
-  const targetDashCharges = BASE_PLAYER_DASH_CHARGES + stats.dashChargesBonus;
+  const targetMaxHp = auth
+    ? auth.maxHp
+    : Math.round(BASE_PLAYER_MAX_HP + platingBonus + stats.maxHpBonus);
+  const targetMaxChrono = auth
+    ? auth.maxChrono
+    : Math.round(BASE_PLAYER_MAX_CHRONO + astrolabeBonus + stats.maxChronoBonus);
+  const targetDashCharges = auth
+    ? auth.maxDashCharges
+    : BASE_PLAYER_DASH_CHARGES + stats.dashChargesBonus;
 
   if (targetMaxHp !== player.maxHp) {
     const delta = targetMaxHp - player.maxHp;
@@ -428,21 +465,31 @@ export function syncPlayerRelicCaps(
   return stats;
 }
 
-/** Returns attack speed multiplier from Pendulum Metronome tempo stacks + Overdrive. */
+/** Returns attack speed multiplier from Chrono Path boons + Pendulum Metronome tempo stacks + Overdrive. */
 export function getRelicAttackSpeedMult(
   player: PlayerState,
   runtime: RelicRuntimeState,
+  effectiveStats?: EffectivePlayerStats,
 ): number {
   const stats = computeRelicStats(player.equippedRelics);
-  let mult = 1.0 + runtime.tempoStacks * stats.attackSpeedPerTempoStack;
+  const auth = effectiveStats ?? getCachedEffectiveStats(player);
+  const pathBonus = auth ? CHRONO_PATH_BOONS[auth.chronoPath].attackSpeedBonus : 0;
+  let mult = 1.0 + pathBonus + runtime.tempoStacks * stats.attackSpeedPerTempoStack;
   if (player.overdriveActive) {
     mult += 0.25;
   }
   return mult;
 }
 
-/** Returns total parry window duration in seconds (0.24s base + upgrades + Voltaic Escapement). */
-export function getEffectiveParryWindow(player: PlayerState): number {
+/** Returns total parry window duration in seconds (0.24s base + path boon + upgrades + Voltaic Escapement). */
+export function getEffectiveParryWindow(
+  player: PlayerState,
+  effectiveStats?: EffectivePlayerStats,
+): number {
+  const auth = effectiveStats ?? getCachedEffectiveStats(player);
+  if (auth) {
+    return auth.parryWindowSec;
+  }
   const stats = computeRelicStats(player.equippedRelics);
   const precisionMs = getUpgradeCumulativeBonus('stasisLens', player.upgrades.stasisLens).secondary;
   return 0.24 + precisionMs / 1000 + stats.parryWindowBonusSec;
@@ -465,6 +512,11 @@ export function getShardGainMultiplier(player: PlayerState): number {
  * - Diadem of Zero Hour time-dilation timer & cooldown
  * - Cinder-Whet Edge burn DoT ticks on enemies & boss
  */
+export interface RelicRuntimeUpdateOptions {
+  effectiveStats?: EffectivePlayerStats;
+  chronoSystem?: ChronoSystem;
+}
+
 export function updateRelicRuntime(
   dt: number,
   player: PlayerState,
@@ -473,8 +525,10 @@ export function updateRelicRuntime(
   boss: BossState | null,
   vfx?: VFXManager,
   audio?: IAudioEngine,
+  options?: RelicRuntimeUpdateOptions,
 ): RelicTickResult {
-  const stats = syncPlayerRelicCaps(player, runtime);
+  const stats = syncPlayerRelicCaps(player, runtime, options?.effectiveStats);
+  const chronoSystem = options?.chronoSystem;
   const burnKills: EnemyState[] = [];
   let bossBurnDefeated = false;
   let sandBleedDamage = 0;
@@ -561,10 +615,9 @@ export function updateRelicRuntime(
         runtime.burnTickAccum.set(enemy.id, nextAccum - BURN_TICK_INTERVAL);
         const tickDmg = Math.max(1, Math.round(dps * BURN_TICK_INTERVAL));
 
-        if (enemy.stasisFactor < 0.25) {
+        if (enemy.stasisFactor < 0.25 || chronoSystem?.isTargetFrozen(enemy.id)) {
           // Stasis-frozen enemies store burn kinetic damage too
-          const stored = runtime.stasisStoredDamage.get(enemy.id) ?? 0;
-          runtime.stasisStoredDamage.set(enemy.id, stored + tickDmg);
+          recordTargetStasisDamage(enemy.id, tickDmg, enemy.pos, enemy.radius, runtime, chronoSystem);
         } else {
           enemy.hp = Math.max(0, enemy.hp - tickDmg);
           enemy.hitFlashTimer = Math.max(enemy.hitFlashTimer, 0.06);
@@ -601,8 +654,14 @@ export function updateRelicRuntime(
     }
   }
 
-  // 6. Cinder-Whet Edge burn DoT on Boss
-  if (boss && boss.state !== 'defeated' && boss.hp > 0 && runtime.bossBurnTimer > 0) {
+  // 6. Cinder-Whet Edge burn DoT on Boss (immune during phase_shift)
+  if (
+    boss &&
+    boss.state !== 'defeated' &&
+    boss.state !== 'phase_shift' &&
+    boss.hp > 0 &&
+    runtime.bossBurnTimer > 0
+  ) {
     runtime.bossBurnTimer = Math.max(0, runtime.bossBurnTimer - dt);
     const bossKey = boss.id;
     const prevAccum = runtime.burnTickAccum.get(bossKey) ?? 0;
@@ -610,9 +669,8 @@ export function updateRelicRuntime(
     if (nextAccum >= BURN_TICK_INTERVAL) {
       runtime.burnTickAccum.set(bossKey, nextAccum - BURN_TICK_INTERVAL);
       const tickDmg = Math.max(1, Math.round(runtime.bossBurnDps * BURN_TICK_INTERVAL));
-      if (boss.stasisFactor < 0.25) {
-        const stored = runtime.stasisStoredDamage.get(boss.id) ?? 0;
-        runtime.stasisStoredDamage.set(boss.id, stored + tickDmg);
+      if (boss.stasisFactor < 0.25 || chronoSystem?.isTargetFrozen(boss.id)) {
+        recordTargetStasisDamage(boss.id, tickDmg, boss.pos, boss.radius, runtime, chronoSystem);
       } else {
         boss.hp = Math.max(0, boss.hp - tickDmg);
         boss.hitFlashTimer = Math.max(boss.hitFlashTimer, 0.05);
@@ -682,8 +740,13 @@ export function onPlayerAttackHit(ctx: RelicHitContext): RelicHitResolution {
     }
   }
 
-  // Damage multiplier: Cinder-Whet Edge + Overdrive Pinion + Zero Hour Crown (low HP) + Overdrive
-  let dmgMult = stats.bladeDamageMult;
+  // Damage multiplier: Cinder-Whet Edge + Overdrive Pinion + Chrono Path Boon + Path Synergy + Zero Hour Crown + Overdrive
+  const auth = ctx.effectiveStats ?? getCachedEffectiveStats(player);
+  const pathBoon = auth ? CHRONO_PATH_BOONS[auth.chronoPath] : null;
+  let dmgMult =
+    stats.bladeDamageMult +
+    (pathBoon ? pathBoon.bladeDamageMult : 0) +
+    (auth ? auth.activeSynergyCount * 0.04 : 0);
   const hpRatio = player.maxHp > 0 ? player.hp / player.maxHp : 1;
   if (stats.lowHpDamageMult > 0 && hpRatio <= Math.max(0.35, stats.zeroHourTriggerHpRatio)) {
     dmgMult += stats.lowHpDamageMult;
@@ -692,16 +755,17 @@ export function onPlayerAttackHit(ctx: RelicHitContext): RelicHitResolution {
     dmgMult += 0.25;
   }
 
-  // Crit chance: base 8% + Precision Escapement upgrade + Relic bonuses + Tempo stacks
+  // Crit chance: base 8% + Path boon + Precision Escapement upgrade + Relic bonuses + Tempo stacks
   const critChance = Math.min(
     0.95,
     0.08 +
+      (pathBoon ? pathBoon.critChanceBonus : 0) +
       precisionCritPct / 100 +
       stats.critChanceBonus +
       runtime.tempoStacks * stats.critPerTempoStack,
   );
   const isCrit = Boolean(ctx.forceCrit) || isMetronomeCrit || Math.random() < critChance;
-  const critMult = isCrit ? 1.55 : 1.0;
+  const critMult = isCrit ? (ctx.critDamageMultOverride ?? (auth ? auth.critDamageMult : 1.55)) : 1.0;
 
   const finalDamage = Math.max(1, Math.round(baseDamage * dmgMult * critMult));
 
@@ -790,6 +854,7 @@ export function onPlayerPerfectParry(
   boss: BossState | null,
   vfx?: VFXManager,
   audio?: IAudioEngine,
+  chronoSystem?: ChronoSystem,
 ): ParryLightningResult {
   const stats = computeRelicStats(player.equippedRelics);
   if (stats.parryLightningDamage <= 0 || stats.parryLightningTargets <= 0) {
@@ -817,7 +882,7 @@ export function onPlayerPerfectParry(
     }
   }
 
-  if (boss && boss.state !== 'defeated' && boss.hp > 0) {
+  if (boss && boss.state !== 'defeated' && boss.state !== 'phase_shift' && boss.hp > 0) {
     const dx = boss.pos.x - player.pos.x;
     const dy = boss.pos.y - player.pos.y;
     const dSq = dx * dx + dy * dy;
@@ -845,9 +910,8 @@ export function onPlayerPerfectParry(
     if (target.isBoss && boss) {
       bossHit = true;
       totalDamage += shockDamage;
-      if (boss.stasisFactor < 0.25) {
-        const stored = runtime.stasisStoredDamage.get(boss.id) ?? 0;
-        runtime.stasisStoredDamage.set(boss.id, stored + shockDamage);
+      if (boss.stasisFactor < 0.25 || chronoSystem?.isTargetFrozen(boss.id)) {
+        recordTargetStasisDamage(boss.id, shockDamage, boss.pos, boss.radius, runtime, chronoSystem);
         vfx?.spawnFloatingText(
           { x: boss.pos.x, y: boss.pos.y - boss.radius - 10 },
           `+${shockDamage}`,
@@ -870,9 +934,8 @@ export function onPlayerPerfectParry(
     } else if (target.enemy) {
       const enemy = target.enemy;
       totalDamage += shockDamage;
-      if (enemy.stasisFactor < 0.25) {
-        const stored = runtime.stasisStoredDamage.get(enemy.id) ?? 0;
-        runtime.stasisStoredDamage.set(enemy.id, stored + shockDamage);
+      if (enemy.stasisFactor < 0.25 || chronoSystem?.isTargetFrozen(enemy.id)) {
+        recordTargetStasisDamage(enemy.id, shockDamage, enemy.pos, enemy.radius, runtime, chronoSystem);
         vfx?.spawnFloatingText(
           { x: enemy.pos.x, y: enemy.pos.y - enemy.radius - 8 },
           `+${shockDamage}`,
@@ -1004,6 +1067,7 @@ export function onEchoExpired(
   boss: BossState | null,
   vfx?: VFXManager,
   audio?: IAudioEngine,
+  chronoSystem?: ChronoSystem,
 ): EchoDetonationResult {
   const stats = computeRelicStats(player.equippedRelics);
   if (stats.echoDetonationDamage <= 0 || stats.echoDetonationRadius <= 0) {
@@ -1044,9 +1108,8 @@ export function onEchoExpired(
     if (dist <= radius + enemy.radius) {
       hitCount += 1;
       totalDamage += damage;
-      if (enemy.stasisFactor < 0.25) {
-        const stored = runtime.stasisStoredDamage.get(enemy.id) ?? 0;
-        runtime.stasisStoredDamage.set(enemy.id, stored + damage);
+      if (enemy.stasisFactor < 0.25 || chronoSystem?.isTargetFrozen(enemy.id)) {
+        recordTargetStasisDamage(enemy.id, damage, enemy.pos, enemy.radius, runtime, chronoSystem);
       } else {
         enemy.hp = Math.max(0, enemy.hp - damage);
         enemy.hitFlashTimer = 0.16;
@@ -1065,15 +1128,14 @@ export function onEchoExpired(
     }
   }
 
-  if (boss && boss.state !== 'defeated' && boss.hp > 0) {
+  if (boss && boss.state !== 'defeated' && boss.state !== 'phase_shift' && boss.hp > 0) {
     const dist = Math.hypot(boss.pos.x - echoPos.x, boss.pos.y - echoPos.y);
     if (dist <= radius + boss.radius) {
       hitCount += 1;
       bossHit = true;
       totalDamage += damage;
-      if (boss.stasisFactor < 0.25) {
-        const stored = runtime.stasisStoredDamage.get(boss.id) ?? 0;
-        runtime.stasisStoredDamage.set(boss.id, stored + damage);
+      if (boss.stasisFactor < 0.25 || chronoSystem?.isTargetFrozen(boss.id)) {
+        recordTargetStasisDamage(boss.id, damage, boss.pos, boss.radius, runtime, chronoSystem);
       } else {
         boss.hp = Math.max(0, boss.hp - damage);
         boss.hitFlashTimer = 0.14;

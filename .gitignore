@@ -11,8 +11,16 @@ dist/
 .env
 .env.*
 
-# Logs & OS files
+# Local agent orchestration & internal planning/audit artifacts
+.agents/
+PROJECT.md
+TEST_INFRA.md
+TEST_READY.md
+
+# Logs, Python cache & OS files
 *.log
+*.pyc
+__pycache__/
 .DS_Store
 Thumbs.db
 coverage/

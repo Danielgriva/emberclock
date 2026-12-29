@@ -27,6 +27,8 @@ export type ChronoPath = 'preserver' | 'breaker' | 'weaver';
 
 export type Grade = 'S' | 'A' | 'B' | 'C';
 
+export type ComboRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SSS';
+
 export type ChapterId = 1 | 2 | 3 | 4 | 5;
 
 export type BossId = 'vulkan' | 'maren' | 'vex' | 'eclipse_engine' | 'solis';
@@ -131,6 +133,9 @@ export interface PlayerState {
   perfectParries: number;
   echoesTriggered: number;
   stasisCaptures: number;
+  riposteTimer?: number;
+  chronoDodgeTimer?: number;
+  comboRank?: ComboRank;
 }
 
 export type EnemyBehaviorState =
@@ -171,6 +176,7 @@ export interface EnemyState {
   telegraphDir: Vec2;
   elite: boolean;
   dropShards: number;
+  isMirrorClone?: boolean;
 }
 
 export type BossBehaviorState =
@@ -217,6 +223,14 @@ export interface BossState {
   telegraphRadius: number;
   telegraphAngle: number;
   weakPointExposed: boolean;
+  counterStanceTimer?: number;
+  counterStanceTriggered?: boolean;
+  overclockTetherActive?: boolean;
+  solCorePos?: Vec2;
+  umbraCorePos?: Vec2;
+  solCoreFrozen?: boolean;
+  umbraCoreFrozen?: boolean;
+  zeroHourPulseTimer?: number;
 }
 
 export interface Projectile {
@@ -255,6 +269,25 @@ export interface PuzzleProp {
   swingAngle: number;
   damage: number;
   metadata?: Record<string, string | number | boolean>;
+}
+
+export type DestructiblePropKind = 'ember_cask' | 'brass_urn';
+
+export interface DestructibleProp {
+  id: string;
+  kind: DestructiblePropKind;
+  pos: Vec2;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  broken?: boolean;
+  hitFlashTimer: number;
+  shardDrop: number;
+  healDrop: number;
+  explosive?: boolean;
+  explosionRadius?: number;
+  explosionDamage?: number;
 }
 
 export interface EchoSnapshot {

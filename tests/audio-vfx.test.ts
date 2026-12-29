@@ -142,6 +142,26 @@ describe('AudioEngine (SSR/Node safety, mixer, moods, time-warp)', () => {
 
     engine.dispose();
   });
+
+  it('tracks biome chapters (1..5), boss phases (1..3), and chrono_dodge SFX safely in Node', () => {
+    const engine = new AudioEngine();
+
+    for (const ch of [1, 2, 3, 4, 5] as const) {
+      engine.setBiome(ch);
+      expect(engine.getBiome()).toBe(ch);
+    }
+
+    engine.setChapter(4);
+    expect(engine.getBiome()).toBe(4);
+
+    for (const phase of [1, 2, 3] as const) {
+      engine.setBossPhase(phase);
+      expect(engine.getBossPhase()).toBe(phase);
+    }
+
+    expect(() => engine.playSfx('chrono_dodge', 0.9, 0.04)).not.toThrow();
+    engine.dispose();
+  });
 });
 
 describe('VFXManager (pooling, hitstop, slow-mo, camera projection, lighting)', () => {
@@ -277,5 +297,46 @@ describe('VFXManager (pooling, hitstop, slow-mo, camera projection, lighting)', 
 
     vfx.clear();
     expect(vfx.particles.getActiveCount()).toBe(0);
+  });
+
+  it('clears per-frame telegraphs cleanly and preserves HiDPI transform in renderScreenPost unless explicit DPR is passed', () => {
+    const vfx = new VFXManager();
+
+    // Verify clearFrameTelegraphs prevents stale telegraphs from rendering
+    vfx.lighting.pushTelegraph({
+      shape: 'circle',
+      x: 400,
+      y: 300,
+      radius: 100,
+      progress: 0.6,
+    });
+    vfx.lighting.clearFrameTelegraphs();
+
+    const emptyMock = createMockCanvasContext();
+    vfx.lighting.renderTelegraphs(emptyMock.ctx);
+    expect(emptyMock.getDrawCalls()).toBe(0);
+    expect(emptyMock.getSaveDepth()).toBe(0);
+
+    // Track setTransform calls on renderScreenPost
+    const transformCalls: number[][] = [];
+    const dprMock = createMockCanvasContext();
+    (dprMock.ctx as unknown as { setTransform: (...args: number[]) => void }).setTransform = (
+      ...args: number[]
+    ) => {
+      transformCalls.push(args);
+    };
+
+    // Default call without explicit DPR must preserve caller's DPR matrix (no setTransform(1,0,0,1,0,0) reset!)
+    vfx.lighting.setStasisIntensity(0.7);
+    vfx.lighting.update(0.05);
+    vfx.lighting.renderScreenPost(dprMock.ctx, 1280, 720, 0.2);
+    expect(transformCalls).toHaveLength(0);
+    expect(dprMock.getSaveDepth()).toBe(0);
+    expect(dprMock.getDrawCalls()).toBeGreaterThan(0);
+
+    // Explicit dpr=2 applies exact HiDPI scale matrix
+    vfx.lighting.renderScreenPost(dprMock.ctx, 1280, 720, 0.2, 2);
+    expect(transformCalls).toEqual([[2, 0, 0, 2, 0, 0]]);
+    expect(dprMock.getSaveDepth()).toBe(0);
   });
 });

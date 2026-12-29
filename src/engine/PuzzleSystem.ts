@@ -101,7 +101,8 @@ const PLATE_ANIM_SPEED = 6.0;
 const INTERACT_RANGE_PADDING = 56;
 const LAVA_TICK_INTERVAL_SEC = 0.65;
 const PENDULUM_HIT_COOLDOWN_SEC = 0.7;
-const PENDULUM_HEAD_RADIUS = 22;
+export const PENDULUM_HEAD_RADIUS = 22;
+export const PENDULUM_MAX_SWING_RAD = 1.25;
 const SHRINE_REWARD_SHARDS = 45;
 const SHRINE_HEAL_AMOUNT = 28;
 
@@ -131,6 +132,11 @@ export function createPuzzlePropsFromChapter(
     if (cp.periodMs !== undefined) metadata.periodMs = cp.periodMs;
     if (cp.phaseOffset !== undefined) metadata.phaseOffset = cp.phaseOffset;
 
+    const initialSwingAngle =
+      isPendulum && cp.phaseOffset !== undefined
+        ? Math.sin(cp.phaseOffset) * PENDULUM_MAX_SWING_RAD
+        : 0;
+
     return {
       id: cp.id,
       kind: cp.kind,
@@ -140,13 +146,13 @@ export function createPuzzlePropsFromChapter(
       active: false,
       activatedBy: 'none',
       progress: 0,
-      timer: cp.phaseOffset ?? 0,
+      timer: 0,
       linkedIds: cp.linkedIds ? [...cp.linkedIds] : [],
       locked: false,
       interacted: false,
       label: cp.label,
-      rotation: 0,
-      swingAngle: cp.phaseOffset ? Math.sin(cp.phaseOffset) * 1.15 : 0,
+      rotation: isPendulum ? initialSwingAngle : 0,
+      swingAngle: initialSwingAngle,
       damage: cp.damage ?? (cp.kind === 'hazard_lava' ? 12 : cp.kind === 'hazard_pendulum' ? 18 : 0),
       metadata,
     };
@@ -166,16 +172,23 @@ export function getPropRect(prop: PuzzleProp): Rect {
 }
 
 /**
- * Computes the current world position of a sweeping `hazard_pendulum` blade head.
+ * Computes a world-space point along a `hazard_pendulum` elliptical sweep arc for a given `swingAngle`.
  */
-export function getPendulumHeadPos(prop: PuzzleProp): Vec2 {
+export function getPendulumArcPoint(prop: PuzzleProp, swingAngle: number): Vec2 {
   const swingRadius =
     typeof prop.metadata?.swingRadius === 'number' ? prop.metadata.swingRadius : 140;
   // Swing horizontally & vertically in an arc around the pivot so it sweeps across the corridor
   return {
-    x: prop.pos.x + Math.sin(prop.swingAngle) * swingRadius * 0.45,
-    y: prop.pos.y + Math.cos(prop.swingAngle) * swingRadius,
+    x: prop.pos.x + Math.sin(swingAngle) * swingRadius * 0.45,
+    y: prop.pos.y + Math.cos(swingAngle) * swingRadius,
   };
+}
+
+/**
+ * Computes the current world position of a sweeping `hazard_pendulum` blade head.
+ */
+export function getPendulumHeadPos(prop: PuzzleProp): Vec2 {
+  return getPendulumArcPoint(prop, prop.swingAngle);
 }
 
 /**
@@ -602,7 +615,7 @@ export class PuzzleSystem {
       prop.timer += dt;
       const omega = (Math.PI * 2) / periodSec;
       const phaseOffset = typeof meta.phaseOffset === 'number' ? meta.phaseOffset : 0;
-      prop.swingAngle = Math.sin(prop.timer * omega + phaseOffset) * 1.25;
+      prop.swingAngle = Math.sin(prop.timer * omega + phaseOffset) * PENDULUM_MAX_SWING_RAD;
       prop.rotation = prop.swingAngle;
     }
 

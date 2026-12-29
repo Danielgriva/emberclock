@@ -1,3 +1,4 @@
+import { getAgentByName, routeAgentRequest } from 'agents';
 import { DurableObject } from 'cloudflare:workers';
 import type {
   ApiErrorResponse,
@@ -10,29 +11,27 @@ import type {
   LeaderboardSubmission,
 } from '../src/types/api';
 import type { ChronoPath, Grade, SaveSlotData } from '../src/types/game';
+import { ChronoNexusAgent } from './agents/ChronoNexusAgent';
+import { PlayerChronicleAgent } from './agents/PlayerChronicleAgent';
+import {
+  generateSyncCode,
+  isChronoPath,
+  isLeaderboardMode,
+  isPlainObject,
+  normalizeSaveSlotObject,
+  parseSaveSlotPayload,
+  SYNC_CODE_REGEX,
+  validateLeaderboardSubmission,
+} from './shared/validation';
+
+export { ChronoNexusAgent, PlayerChronicleAgent };
 
 const SERVICE_NAME = 'emberclock';
-const SERVICE_VERSION = '1.0.0';
+const SERVICE_VERSION = '2.0.0';
 const LEADERBOARD_DO_NAME = 'leaderboard-global';
+const CHRONO_NEXUS_INSTANCE = 'aethel-vane';
 const MAX_LEADERBOARD_BODY_BYTES = 16_384;
 const MAX_SAVE_BODY_BYTES = 131_072;
-const SYNC_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const SYNC_CODE_LENGTH = 8;
-const SYNC_CODE_REGEX = /^[A-HJ-NP-Z2-9]{8}$/;
-
-const VALID_MODES: ReadonlySet<LeaderboardMode> = new Set([
-  'campaign',
-  'boss_rush',
-  'speedrun',
-]);
-
-const VALID_GRADES: ReadonlySet<Grade> = new Set(['S', 'A', 'B', 'C']);
-
-const VALID_PATHS: ReadonlySet<ChronoPath> = new Set([
-  'preserver',
-  'breaker',
-  'weaver',
-]);
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -126,44 +125,9 @@ function jsonResponse<T>(body: T, status = 200): Response {
 }
 
 function errorResponse(error: string, status: number, details?: string[]): Response {
-  const payload: ApiErrorResponse = details && details.length > 0
-    ? { ok: false, error, details }
-    : { ok: false, error };
+  const payload: ApiErrorResponse =
+    details && details.length > 0 ? { ok: false, error, details } : { ok: false, error };
   return jsonResponse(payload, status);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isLeaderboardMode(value: unknown): value is LeaderboardMode {
-  return typeof value === 'string' && VALID_MODES.has(value as LeaderboardMode);
-}
-
-function isGrade(value: unknown): value is Grade {
-  return typeof value === 'string' && VALID_GRADES.has(value as Grade);
-}
-
-function isChronoPath(value: unknown): value is ChronoPath {
-  return typeof value === 'string' && VALID_PATHS.has(value as ChronoPath);
-}
-
-function sanitizeText(input: string, maxLen: number): string {
-  return input
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
-}
-
-function generateSyncCode(): string {
-  const bytes = new Uint8Array(SYNC_CODE_LENGTH);
-  crypto.getRandomValues(bytes);
-  let code = '';
-  for (let i = 0; i < SYNC_CODE_LENGTH; i++) {
-    code += SYNC_CODE_ALPHABET[bytes[i] % SYNC_CODE_ALPHABET.length];
-  }
-  return code;
 }
 
 async function readBoundedJson(
@@ -219,287 +183,6 @@ async function readBoundedJson(
   }
 }
 
-function validateLeaderboardSubmission(
-  input: unknown,
-): { ok: true; value: LeaderboardSubmission } | { ok: false; details: string[] } {
-  if (!isPlainObject(input)) {
-    return { ok: false, details: ['Body must be a JSON object'] };
-  }
-
-  const details: string[] = [];
-
-  const rawPlayerName = typeof input.playerName === 'string' ? sanitizeText(input.playerName, 24) : '';
-  if (rawPlayerName.length < 1) {
-    details.push('playerName must be a non-empty string (1-24 characters)');
-  }
-
-  if (!isLeaderboardMode(input.mode)) {
-    details.push('mode must be one of: campaign, boss_rush, speedrun');
-  }
-
-  const score = input.score;
-  if (typeof score !== 'number' || !Number.isInteger(score) || score < 0 || score > 10_000_000) {
-    details.push('score must be an integer between 0 and 10000000');
-  }
-
-  const timeMs = input.timeMs;
-  if (typeof timeMs !== 'number' || !Number.isInteger(timeMs) || timeMs < 1_000 || timeMs > 86_400_000) {
-    details.push('timeMs must be an integer between 1000 and 86400000');
-  }
-
-  if (!isGrade(input.grade)) {
-    details.push('grade must be one of: S, A, B, C');
-  }
-
-  const ending = typeof input.ending === 'string' ? sanitizeText(input.ending, 64) : '';
-  if (ending.length < 1) {
-    details.push('ending must be a non-empty string (1-64 characters)');
-  }
-
-  const chaptersCleared = input.chaptersCleared;
-  if (
-    typeof chaptersCleared !== 'number' ||
-    !Number.isInteger(chaptersCleared) ||
-    chaptersCleared < 0 ||
-    chaptersCleared > 5
-  ) {
-    details.push('chaptersCleared must be an integer between 0 and 5');
-  }
-
-  const relicsCount = input.relicsCount;
-  if (
-    typeof relicsCount !== 'number' ||
-    !Number.isInteger(relicsCount) ||
-    relicsCount < 0 ||
-    relicsCount > 50
-  ) {
-    details.push('relicsCount must be an integer between 0 and 50');
-  }
-
-  if (!isChronoPath(input.chronoPath)) {
-    details.push('chronoPath must be one of: preserver, breaker, weaver');
-  }
-
-  if (details.length > 0) {
-    return { ok: false, details };
-  }
-
-  return {
-    ok: true,
-    value: {
-      playerName: rawPlayerName,
-      mode: input.mode as LeaderboardMode,
-      score: score as number,
-      timeMs: timeMs as number,
-      grade: input.grade as Grade,
-      ending,
-      chaptersCleared: chaptersCleared as number,
-      relicsCount: relicsCount as number,
-      chronoPath: input.chronoPath as ChronoPath,
-    },
-  };
-}
-
-function isChapterId(value: unknown): value is SaveSlotData['currentChapter'] {
-  return value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
-}
-
-function isBossId(value: unknown): value is SaveSlotData['defeatedBosses'][number] {
-  return (
-    value === 'vulkan' ||
-    value === 'maren' ||
-    value === 'vex' ||
-    value === 'eclipse_engine' ||
-    value === 'solis'
-  );
-}
-
-function toSafeInt(value: unknown, fallback: number, min = 0, max = 1_000_000_000): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.min(Math.max(Math.trunc(value), min), max);
-}
-
-function toSafeRatio(value: unknown, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.min(Math.max(value, 0), 1);
-}
-
-function toSafeStringArray(value: unknown, maxItems = 128, maxItemLen = 64): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  const result: string[] = [];
-  for (const item of value) {
-    if (result.length >= maxItems) {
-      break;
-    }
-    if (typeof item === 'string') {
-      const cleaned = sanitizeText(item, maxItemLen);
-      if (cleaned.length > 0) {
-        result.push(cleaned);
-      }
-    }
-  }
-  return result;
-}
-
-function parseSaveSlotPayload(
-  input: unknown,
-): { ok: true; code?: string; save: SaveSlotData } | { ok: false; details: string[] } {
-  if (!isPlainObject(input)) {
-    return { ok: false, details: ['Body must be a JSON object'] };
-  }
-
-  const details: string[] = [];
-  let normalizedCode: string | undefined;
-
-  if (input.code !== undefined) {
-    if (typeof input.code !== 'string') {
-      details.push('code must be an 8-character sync code string');
-    } else {
-      const candidate = input.code.trim().toUpperCase();
-      if (!SYNC_CODE_REGEX.test(candidate)) {
-        details.push('code must match 8 uppercase alphanumeric characters (excluding I, O, 0, 1)');
-      } else {
-        normalizedCode = candidate;
-      }
-    }
-  }
-
-  const rawSave = input.save;
-  if (!isPlainObject(rawSave)) {
-    return { ok: false, details: [...details, 'save must be a valid SaveSlotData object'] };
-  }
-
-  if (typeof rawSave.version !== 'number' || !Number.isInteger(rawSave.version) || rawSave.version < 1) {
-    details.push('save.version must be a positive integer');
-  }
-
-  const playerName =
-    typeof rawSave.playerName === 'string' ? sanitizeText(rawSave.playerName, 24) : '';
-  if (playerName.length < 1) {
-    details.push('save.playerName must be a non-empty string');
-  }
-
-  if (!isChapterId(rawSave.currentChapter)) {
-    details.push('save.currentChapter must be an integer between 1 and 5');
-  }
-
-  if (!isChronoPath(rawSave.chronoPath)) {
-    details.push('save.chronoPath must be one of: preserver, breaker, weaver');
-  }
-
-  if (!isPlainObject(rawSave.upgrades)) {
-    details.push('save.upgrades must be an object');
-  }
-
-  if (details.length > 0) {
-    return { ok: false, details };
-  }
-
-  const rawUpgrades = rawSave.upgrades as Record<string, unknown>;
-  const rawAffinity = isPlainObject(rawSave.pathAffinity) ? rawSave.pathAffinity : {};
-  const rawSettings = isPlainObject(rawSave.settings) ? rawSave.settings : {};
-
-  const unlockedChapters: SaveSlotData['unlockedChapters'] = Array.isArray(rawSave.unlockedChapters)
-    ? rawSave.unlockedChapters.filter(isChapterId)
-    : [1];
-  if (unlockedChapters.length === 0) {
-    unlockedChapters.push(1);
-  }
-
-  const completedChapters: SaveSlotData['completedChapters'] = Array.isArray(rawSave.completedChapters)
-    ? rawSave.completedChapters.filter(isChapterId)
-    : [];
-
-  const defeatedBosses: SaveSlotData['defeatedBosses'] = Array.isArray(rawSave.defeatedBosses)
-    ? rawSave.defeatedBosses.filter(isBossId)
-    : [];
-
-  const storyFlags: Record<string, boolean | string | number> = {};
-  if (isPlainObject(rawSave.storyFlags)) {
-    let flagCount = 0;
-    for (const [key, val] of Object.entries(rawSave.storyFlags)) {
-      if (flagCount >= 200) {
-        break;
-      }
-      const cleanKey = sanitizeText(key, 64);
-      if (!cleanKey) {
-        continue;
-      }
-      if (typeof val === 'boolean' || (typeof val === 'number' && Number.isFinite(val))) {
-        storyFlags[cleanKey] = val;
-        flagCount++;
-      } else if (typeof val === 'string') {
-        storyFlags[cleanKey] = sanitizeText(val, 128);
-        flagCount++;
-      }
-    }
-  }
-
-  const save: SaveSlotData = {
-    version: rawSave.version as number,
-    slotId: toSafeInt(rawSave.slotId, 0, 0, 10),
-    playerName,
-    updatedAt: typeof rawSave.updatedAt === 'string' ? rawSave.updatedAt : new Date().toISOString(),
-    syncCode: normalizedCode,
-    currentChapter: rawSave.currentChapter as SaveSlotData['currentChapter'],
-    unlockedChapters,
-    completedChapters,
-    chronoPath: rawSave.chronoPath as ChronoPath,
-    pathAffinity: {
-      preserver: toSafeInt(rawAffinity.preserver, 0, 0, 1000),
-      breaker: toSafeInt(rawAffinity.breaker, 0, 0, 1000),
-      weaver: toSafeInt(rawAffinity.weaver, 0, 0, 1000),
-    },
-    emberShards: toSafeInt(rawSave.emberShards, 0, 0, 10_000_000),
-    chronoCores: toSafeInt(rawSave.chronoCores, 0, 0, 10_000),
-    upgrades: {
-      blade: toSafeInt(rawUpgrades.blade, 0, 0, 10),
-      astrolabe: toSafeInt(rawUpgrades.astrolabe, 0, 0, 10),
-      plating: toSafeInt(rawUpgrades.plating, 0, 0, 10),
-      echoCore: toSafeInt(rawUpgrades.echoCore, 0, 0, 10),
-      stasisLens: toSafeInt(rawUpgrades.stasisLens, 0, 0, 10),
-    },
-    unlockedRelics: toSafeStringArray(rawSave.unlockedRelics, 64),
-    equippedRelics: toSafeStringArray(rawSave.equippedRelics, 8),
-    unlockedCodex: toSafeStringArray(rawSave.unlockedCodex, 128),
-    defeatedBosses,
-    unlockedAchievements: toSafeStringArray(rawSave.unlockedAchievements, 64),
-    unlockedEndings: toSafeStringArray(rawSave.unlockedEndings, 16),
-    visitedTimelineNodes: toSafeStringArray(rawSave.visitedTimelineNodes, 64),
-    storyFlags,
-    totalPlayTimeMs: toSafeInt(rawSave.totalPlayTimeMs, 0, 0, 1_000_000_000),
-    bestScore: toSafeInt(rawSave.bestScore, 0, 0, 10_000_000),
-    totalRuns: toSafeInt(rawSave.totalRuns, 0, 0, 100_000),
-    settings: {
-      masterVolume: toSafeRatio(rawSettings.masterVolume, 0.8),
-      musicVolume: toSafeRatio(rawSettings.musicVolume, 0.65),
-      sfxVolume: toSafeRatio(rawSettings.sfxVolume, 0.85),
-      muted: typeof rawSettings.muted === 'boolean' ? rawSettings.muted : false,
-      screenShake: typeof rawSettings.screenShake === 'boolean' ? rawSettings.screenShake : true,
-      reducedMotion: typeof rawSettings.reducedMotion === 'boolean' ? rawSettings.reducedMotion : false,
-      showDamageNumbers:
-        typeof rawSettings.showDamageNumbers === 'boolean' ? rawSettings.showDamageNumbers : true,
-      showFps: typeof rawSettings.showFps === 'boolean' ? rawSettings.showFps : false,
-      highContrastTelegraphs:
-        typeof rawSettings.highContrastTelegraphs === 'boolean'
-          ? rawSettings.highContrastTelegraphs
-          : false,
-    },
-  };
-
-  return {
-    ok: true,
-    code: normalizedCode,
-    save,
-  };
-}
-
 export class EmberclockStore extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -553,8 +236,52 @@ export class EmberclockStore extends DurableObject<Env> {
       createdAt,
     );
 
+    const aheadRows =
+      submission.mode === 'speedrun'
+        ? this.ctx.storage.sql
+            .exec<CountRow>(
+              `SELECT COUNT(*) AS total
+               FROM leaderboard_runs
+               WHERE mode = ?
+                 AND (
+                   time_ms < ?
+                   OR (time_ms = ? AND score > ?)
+                   OR (time_ms = ? AND score = ? AND created_at < ?)
+                 )`,
+              submission.mode,
+              submission.timeMs,
+              submission.timeMs,
+              submission.score,
+              submission.timeMs,
+              submission.score,
+              createdAt,
+            )
+            .toArray()
+        : this.ctx.storage.sql
+            .exec<CountRow>(
+              `SELECT COUNT(*) AS total
+               FROM leaderboard_runs
+               WHERE mode = ?
+                 AND (
+                   score > ?
+                   OR (score = ? AND time_ms < ?)
+                   OR (score = ? AND time_ms = ? AND created_at < ?)
+                 )`,
+              submission.mode,
+              submission.score,
+              submission.score,
+              submission.timeMs,
+              submission.score,
+              submission.timeMs,
+              createdAt,
+            )
+            .toArray();
+
+    const rank = (aheadRows[0]?.total ?? 0) + 1;
+
     return {
       id,
+      rank,
       ...submission,
       createdAt,
     };
@@ -725,16 +452,88 @@ export class EmberclockStore extends DurableObject<Env> {
       return null;
     }
 
-    const parsedSave = JSON.parse(row.payload_json) as SaveSlotData;
-    return {
-      code: row.code,
-      save: parsedSave,
-      updatedAt: row.updated_at,
-    };
+    try {
+      const parsed: unknown = JSON.parse(row.payload_json);
+      if (!isPlainObject(parsed)) {
+        return null;
+      }
+      const normalized = normalizeSaveSlotObject(parsed, row.code);
+      if (!normalized.ok) {
+        return null;
+      }
+      return {
+        code: row.code,
+        save: normalized.save,
+        updatedAt: row.updated_at,
+      };
+    } catch {
+      logError('cloud_save_corrupt_json', 'Failed to parse stored cloud_saves payload_json', {
+        code: row.code,
+      });
+      return null;
+    }
   }
 }
 
-async function handleApiRequest(request: Request, env: Env): Promise<Response> {
+async function notifyNexusOfRun(env: Env, entry: LeaderboardEntry): Promise<void> {
+  if (!env.ChronoNexusAgent) {
+    return;
+  }
+  try {
+    const nexus = await getAgentByName(env.ChronoNexusAgent, CHRONO_NEXUS_INSTANCE);
+    await nexus.ingestExternalRun(entry);
+  } catch (error) {
+    logError('nexus_ingest_failed', error, { runId: entry.id });
+  }
+}
+
+async function handleAgentRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  if (request.method.toUpperCase() === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  const segments = url.pathname.split('/').filter((s) => s.length > 0);
+  // Expect /agents/{agent-kebab}/{instance-name}[/...]
+  if (segments.length < 3 || segments[0] !== 'agents') {
+    return errorResponse('Invalid agent route.', 404);
+  }
+
+  const agentSlug = segments[1];
+  let instanceName: string;
+  try {
+    instanceName = decodeURIComponent(segments[2]);
+  } catch {
+    return errorResponse('Invalid agent instance encoding.', 400);
+  }
+
+  if (agentSlug === 'chrono-nexus-agent') {
+    if (instanceName !== CHRONO_NEXUS_INSTANCE) {
+      return errorResponse(`Unknown ChronoNexusAgent instance: ${instanceName}`, 404);
+    }
+  } else if (agentSlug === 'player-chronicle-agent') {
+    if (!SYNC_CODE_REGEX.test(instanceName)) {
+      return errorResponse(
+        'Invalid PlayerChronicleAgent sync code. Expected 8 uppercase characters (A-Z excluding I/O, 2-9).',
+        400,
+      );
+    }
+  } else {
+    return errorResponse(`Unknown agent namespace: ${agentSlug}`, 404);
+  }
+
+  const response = await routeAgentRequest(request, env, { cors: true });
+  if (!response) {
+    return errorResponse('Agent endpoint not found.', 404);
+  }
+  return response;
+}
+
+async function handleApiRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method.toUpperCase();
@@ -752,6 +551,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       service: SERVICE_NAME,
       version: SERVICE_VERSION,
       timestamp: new Date().toISOString(),
+      agentsEnabled: true,
     };
     return jsonResponse(body, 200);
   }
@@ -799,11 +599,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const entry = await stub.submitLeaderboardRun(validated.value);
     logInfo('leaderboard_submitted', {
       id: entry.id,
+      rank: entry.rank,
       mode: entry.mode,
       score: entry.score,
       grade: entry.grade,
       chronoPath: entry.chronoPath,
     });
+
+    if (ctx && typeof ctx.waitUntil === 'function' && env.ChronoNexusAgent) {
+      ctx.waitUntil(notifyNexusOfRun(env, entry));
+    }
+
     return jsonResponse({ ok: true, entry }, 201);
   }
 
@@ -869,11 +675,24 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith('/agents/')) {
+      try {
+        return await handleAgentRequest(request, env);
+      } catch (error) {
+        logError('agent_unhandled_error', error, {
+          method: request.method,
+          path: url.pathname,
+        });
+        return errorResponse('Internal agent routing error', 500);
+      }
+    }
+
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApiRequest(request, env);
+        return await handleApiRequest(request, env, ctx);
       } catch (error) {
         logError('api_unhandled_error', error, {
           method: request.method,

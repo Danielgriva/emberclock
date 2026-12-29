@@ -105,13 +105,13 @@
 
   /* Layer Z-Index Hierarchy */
   --z-canvas: 1;
-  --z-hud: 50;
-  --z-touch: 80;
+  --z-touch: 40;
+  --z-hud: 60;
   --z-banner: 100;
   --z-title: 200;
-  --z-dialogue: 400;
-  --z-modal: 500;
-  --z-toast: 900;
+  --z-toast: 350;
+  --z-dialogue: 450;
+  --z-modal: 550;
 }
 
 @media (prefers-reduced-motion: reduce) {

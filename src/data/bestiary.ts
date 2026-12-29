@@ -487,7 +487,7 @@ export const BESTIARY: readonly BestiaryData[] = [
     category: 'boss',
     isBoss: true,
     chapter: 4,
-    portraitKey: 'solis',
+    portraitKey: 'eclipse_engine',
     hpLabel: '960 HP',
     threatLevel: 5,
     maxHp: 960,
